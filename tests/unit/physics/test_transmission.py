@@ -233,3 +233,12 @@ def test_ascii_hello_respects_requested_length():
         bits = DataTransmissionSimulator.generateTestData("ascii_hello", length)
         assert len(bits) == length
         assert all(b in (0, 1) for b in bits)
+
+
+def test_custom_aperture_is_ignored_without_a_lens():
+    for lens_key in ("none", "unknown_type"):
+        beam = LensSystem(lens_key, custom_aperture_m=0.02).apply_to_beam(
+            {"divergenceRad": 1e-3, "beamDiamM": 0.004, "receiverDiamM": 0.3})
+        assert beam["receiverDiamM"] == pytest.approx(0.3)
+        assert beam["beamDiamM"] == pytest.approx(0.004)
+        assert beam["divergenceRad"] == pytest.approx(1e-3)

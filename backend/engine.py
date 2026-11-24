@@ -971,7 +971,8 @@ class LensSystem:
         self.lens_type = lens_type
         self.spec = self.LENS_TYPES.get(lens_type, self.LENS_TYPES["none"])
         self.focal_length_m = custom_focal_length_m if custom_focal_length_m is not None else self.spec["focalLength_m"]
-        self.custom_aperture_m = custom_aperture_m
+        # Without a lens there is no lens aperture: it must not clip the beam or replace the receiver diameter.
+        self.custom_aperture_m = None if self.spec is self.LENS_TYPES["none"] else custom_aperture_m
         self.aperture_m = custom_aperture_m if custom_aperture_m is not None else 0.05
 
     def apply_to_beam(self, beam_params):

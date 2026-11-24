@@ -988,7 +988,8 @@ class LensSystem {
         const spec = LensSystem.LENS_TYPES[lensType] || LensSystem.LENS_TYPES.none;
         this.spec = spec;
         this.focalLength_m = customFocalLength_m ?? spec.focalLength_m;
-        this.customAperture_m = customAperture_m;
+        // Without a lens there is no lens aperture: it must not clip the beam or replace the receiver diameter.
+        this.customAperture_m = (spec === LensSystem.LENS_TYPES.none) ? null : customAperture_m;
         this.aperture_m = customAperture_m ?? 0.05; // 50 mm default
     }
 
