@@ -13,7 +13,7 @@ from backend.engine import (Vec3, AtmosphereGrid, RayTracer, DataTransmissionSim
                              AtmosphericLoss, vectorialSnellLaw, verifySnellLaw,
                              LensSystem, EnvironmentPresets, ComprehensiveTransmissionTest)
 from backend.comsol import COMSOLBridge
-from backend import bitcheck, numerics, optics, materials
+from backend import bitcheck, mobile, numerics, optics, materials
 from backend.lens_stack import _surface_hit, _refract
 
 app = FastAPI(title="FSO Physics Engine Backend")
@@ -303,6 +303,10 @@ def serve_viz3d_js():
 @app.get("/duplex.js")
 def serve_duplex_js():
     return FileResponse(os.path.join(_ROOT, "duplex.js"), media_type="application/javascript")
+
+@app.get("/mobile.js")
+def serve_mobile_js():
+    return FileResponse(os.path.join(_ROOT, "mobile.js"), media_type="application/javascript")
 
 @app.get("/lens-designer.js")
 def serve_lens_designer_js():
@@ -1367,3 +1371,48 @@ def lens_design(p: LensDesignParams):
 
 from backend.lens_stack_api import lens_stack_router  # noqa: E402
 app.include_router(lens_stack_router)
+
+
+class MobileLinkParams(BaseModel):
+    speedKmh: float = Field(500.0, gt=0.0, le=30000.0)
+    route: Literal["flyby", "approach", "orbit"] = "flyby"
+    trackHalfM: float = Field(2000.0, gt=0.0, le=100000.0)
+    offsetM: float = Field(1000.0, ge=0.0, le=50000.0)
+    altitudeM: float = Field(300.0, ge=0.0, le=20000.0)
+    trackingMode: Literal["none", "reactive", "predictive"] = "reactive"
+    latencyMs: float = Field(5.0, ge=0.0, le=1000.0)
+    rateErrorPct: float = Field(1.0, ge=0.0, le=100.0)
+    biasUrad: float = Field(0.0, ge=0.0, le=10000.0)
+    jitterUrad: float = Field(50.0, ge=0.0, le=10000.0)
+    laserPowerMw: float = Field(10.0, gt=0.0, le=100000.0)
+    wavelengthNm: float = Field(1550.0, ge=200.0, le=10000.0)
+    beamDivRad: float = Field(0.001, gt=0.0, le=0.1)
+    beamDiamM: float = Field(0.004, gt=0.0, le=1.0)
+    receiverDiamM: float = Field(0.1, gt=0.0, le=10.0)
+    receiverSensitivityDbm: float = Field(-30.0, ge=-100.0, le=30.0)
+    weather: Literal["clear", "haze", "fog", "rain", "snow", "storm"] = "clear"
+    cn2: float = Field(1e-15, ge=0.0, le=1e-10)
+    bitrateBps: float = Field(1e9, ge=1e3, le=1e12)
+    segmentBytes: int = Field(1024, ge=1, le=65535)
+    payloadMB: float = Field(100.0, gt=0.0, le=1e9)
+    nSamples: int = Field(241, ge=21, le=1000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _non_finite(cls, data):
+        # FastAPI echoes rejected input into the 422 body, and NaN/inf there is not JSON (500)
+        if isinstance(data, dict):
+            return {k: None if isinstance(v, float) and not math.isfinite(v) else v
+                    for k, v in data.items()}
+        return data
+
+
+@app.post("/api/mobile-link")
+def mobile_link_endpoint(p: MobileLinkParams):
+    """Moving transmitter -> fixed receiver: tracking error, link margin and delivered data."""
+    try:
+        return coerce_numpy(mobile.simulate(p.model_dump()))
+    except ValueError as error:
+        raise _value_error_422(error) from error
+    except Exception as error:
+        raise internal_server_error(error) from error

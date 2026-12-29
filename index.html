@@ -441,17 +441,19 @@
             <!-- v2 panels: 3D propagation, full duplex, ARQ -->
             <div class="console-panel animate-in-delayed" id="v2-panel">
                 <div class="console-header">
-                    <div class="console-title">🛰️ Yayılım · Full-Duplex · ARQ</div>
+                    <div class="console-title">🛰️ Yayılım · Full-Duplex · ARQ · Hareketli Verici</div>
                 </div>
                 <div class="v2-body">
                     <div class="tab-bar" id="v2-tabs">
                         <button class="tab-btn active" data-tab="prop3d">3B Yayılım</button>
                         <button class="tab-btn" data-tab="duplex">Full-Duplex İletişim</button>
                         <button class="tab-btn" data-tab="arq">ARQ Demo</button>
+                        <button class="tab-btn" data-tab="mobile">Hareketli Verici</button>
                     </div>
                     <div class="v2-tab-pane active" id="v2-pane-prop3d"></div>
                     <div class="v2-tab-pane" id="v2-pane-duplex"></div>
                     <div class="v2-tab-pane" id="v2-pane-arq"></div>
+                    <div class="v2-tab-pane" id="v2-pane-mobile"></div>
                 </div>
             </div>
 
@@ -609,6 +611,7 @@
     <script src="lens-designer.js"></script>
     <script src="viz3d.js"></script>
     <script src="duplex.js"></script>
+    <script src="mobile.js"></script>
 
 </body>
 </html>

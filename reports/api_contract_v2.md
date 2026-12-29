@@ -324,3 +324,104 @@ Consequences:
   `"CRC-32 (IEEE 802.3)"`. `frame.crc_received` / `frame.crc_computed` (send-data) are integers up to 2^32-1.
 - Wire sizes (bit_start/bit_end, slot lengths, throughput/efficiency) grow accordingly for the same payload.
 - `engine.crc16_ccitt` / `validate_crc` remain as legacy helpers only; new API: `engine.crc32`, `engine.validate_crc32`.
+
+---------------------------------------------------------------------------------------------------
+
+## Hareketli verici: `POST /api/mobile-link`
+
+A transmitter moving along a route sends OOK data to a **fixed receiver at the origin** `(0,0,0)`.
+Implementation: `backend/mobile.py` (pure functions, no FastAPI) + endpoint in `backend/app.py`. SI units inside.
+
+### Request (`MobileLinkParams`); every field optional
+
+| field | bounds | default | meaning |
+|---|---|---|---|
+| `speedKmh` | > 0, <= 30000 | 500 | constant ground speed |
+| `route` | `flyby` / `approach` / `orbit` | `flyby` | see Geometry |
+| `trackHalfM` | > 0, <= 100000 | 2000 | half track length (ignored by `orbit`) |
+| `offsetM` | 0..50000 | 1000 | lateral offset of the track; radius of `orbit` (then must be > 0) |
+| `altitudeM` | 0..20000 | 300 | height above the receiver |
+| `trackingMode` | `none` / `reactive` / `predictive` | `reactive` | see Tracking |
+| `latencyMs` | 0..1000 | 5 | total tracking-loop delay tau |
+| `rateErrorPct` | 0..100 | 1 | angular-rate estimation error, `predictive` only |
+| `biasUrad` | 0..10000 | 0 | static boresight error |
+| `jitterUrad` | 0..10000 | 50 | rms pointing jitter **per axis** |
+| `laserPowerMw` | > 0, <= 100000 | 10 | |
+| `wavelengthNm` | 200..10000 | 1550 | |
+| `beamDivRad` | > 0, <= 0.1 | 0.001 | half angle, as in `linkBudget` |
+| `beamDiamM` | > 0, <= 1 | 0.004 | |
+| `receiverDiamM` | > 0, <= 10 | 0.1 | |
+| `receiverSensitivityDbm` | -100..30 | -30 | power giving BER 1e-9 **at the chosen bit rate** |
+| `weather` | clear/haze/fog/rain/snow/storm | `clear` | |
+| `cn2` | 0..1e-10 | 1e-15 | constant along the path |
+| `bitrateBps` | 1e3..1e12 | 1e9 | |
+| `segmentBytes` | 1..65535 | 1024 | ARQ segment payload (+7 bytes framing overhead) |
+| `payloadMB` | > 0, <= 1e9 | 100 | message size, 1 MB = 1e6 bytes |
+| `nSamples` | 21..1000 | 241 | uniform time samples |
+
+422 when the smallest slant range is below 10 m. Non-finite numbers -> 422.
+
+### Geometry
+- `flyby`: x from -trackHalfM to +trackHalfM; y = offsetM; z = altitudeM. Duration 2*trackHalfM/v.
+- `approach`: x from -trackHalfM to 0, same y, z. Duration trackHalfM/v.
+- `orbit`: one full circle, horizontal radius offsetM, z = altitudeM. Duration 2*pi*offsetM/v.
+
+`u(t)` = unit vector transmitter -> receiver, `R` = slant range, `v_perp` = velocity component normal to `u`.
+LOS rate = v_perp/R. Radial velocity = dR/dt. Doppler = -(dR/dt)/lambda (positive when approaching).
+Point-ahead = 2*v_perp/c. Coherence time = sqrt(lambda*R)/v_perp (null if v_perp = 0).
+
+### Tracking (angles computed from exact vectors, accurately for tiny angles: use atan2(|a x b|, a.b))
+- `none`: the beam keeps the direction `u(T/2)`; error = angle(u(t), u(T/2)).
+- `reactive`: beam points along `u(t-tau)`; error = angle(u(t), u(t-tau)) + point-ahead.
+- `predictive`: beam points along normalize(u(t-tau) + tau*(1+rateErrorPct/100)*du/dt(t-tau)); point-ahead is compensated.
+
+The route formula is evaluated for t < 0 too (tracking was already running before the pass).
+Total error e = tracking error + bias (worst case: collinear).
+
+### Link and data
+`linkBudget` (existing, pointing error 0) gives the aligned budget. With W = beam radius at the receiver
+(`beamDiamAtReceiver/2`), d = R*tan(e), s = R*sigma_jitter, the jitter-averaged pointing loss is
+
+    loss_dB = 10 log10(1 + 4 s^2/W^2) + (10/ln 10) * 2 d^2/(W^2 + 4 s^2),   capped at 300 dB (also for e >= pi/2)
+
+- `p_rx_dBm` = aligned `P_rx_dBm` - loss; `link_margin_dB` = p_rx_dBm - sensitivity; `link_up` = margin > 0.
+  This P_rx contains the engine's 95 % scintillation penalty.
+- BER uses the *mean* power (`p_rx_dBm + scintPenalty_dB`) with log-normal fading through `ArqChannel`
+  (noise = sensitivity - 10 log10(12)), so scintillation is not counted twice.
+- Fading is constant during one frame: `frame_success` = E_z[(1-BER(z))^(8*(segmentBytes+7))] (Gauss-Hermite).
+- `goodput_bps` = bitrate * segmentBytes/(segmentBytes+7) * frame_success (ideal selective repeat).
+- `delivered_bytes` = cumulative trapezoid of goodput/8 (cumulative over t).
+
+Sampling: the uniform grid is merged with points clustered geometrically around T/2, otherwise the
+millisecond window of `none` would be missed. Samples are therefore **not equally spaced in time**.
+
+### Response
+```jsonc
+{
+  "samples": [ { "t": 0.0, "x": -2000.0, "y": 1000.0, "z": 300.0, "range_m": 2256.1,
+      "los_rate_rad_s": 0.028, "radial_velocity_m_s": -123.1, "doppler_hz": 7.9e7,
+      "point_ahead_rad": 4.3e-7, "tracking_error_rad": 1.4e-4, "total_error_rad": 1.4e-4,
+      "pointing_loss_dB": 0.2, "p_rx_dBm": -26.0, "link_margin_dB": 4.0, "link_up": true,
+      "ber": 1e-20, "frame_success": 1.0, "goodput_bps": 9.93e8, "delivered_bytes": 0.0,
+      "coherence_time_s": 0.0009 } ],
+  "summary": { "duration_s": 28.8, "min_range_m": 1044.0, "max_range_m": 2256.1,
+      "max_los_rate_rad_s": 0.133, "max_doppler_hz": 7.9e7, "max_point_ahead_rad": 9.3e-7,
+      "max_tracking_error_rad": 6.6e-4, "min_link_margin_dB": 3.1, "max_link_margin_dB": 12.0,
+      "contact_time_s": 28.8, "contact_fraction": 1.0, "contact_windows": [[0.0, 28.8]],
+      "delivered_bytes": 3.5e9, "mean_goodput_bps": 9.9e8,
+      "payload_bytes": 1e8, "payload_completed": true, "payload_completion_time_s": 0.8,
+      "max_tolerable_latency_s": 0.01 },
+  "comparison": [ { "mode": "none", "contact_time_s": 0.0, "delivered_bytes": 0.0, "payload_completed": false } ],
+  "meta": { "speed_m_s": 138.9 }
+}
+```
+Numbers above only illustrate the shape. `comparison` always lists `none`, `reactive`, `predictive` in that order,
+with all other parameters unchanged. `contact_time_s`/`contact_windows` interpolate the margin zero crossings
+linearly. `payload_completion_time_s` is null when not completed (interpolated otherwise).
+`max_tolerable_latency_s`: smallest over the samples of (largest `reactive` latency keeping margin >= 0, small-angle:
+(e_max - bias - point_ahead)/los_rate, floored at 0); null when some sample has no margin even with perfect tracking,
+or when the LOS rate is zero everywhere.
+
+### Not modelled
+Aero-optics around the body, acquisition/re-acquisition time, clouds, Cn2/extinction change with altitude, occlusion,
+curved Earth. Jitter enters as a mean power loss, not as extra BER fluctuation.

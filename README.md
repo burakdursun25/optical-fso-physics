@@ -70,12 +70,14 @@ python scripts/run_test_report.py
 - `backend/bitcheck.py`: bit düzeyinde giriş/çıkış doğrulaması. Çerçeve: preamble (0xAA 0xAA) + sync (0x2DD4) + 16 bit uzunluk + yük + CRC-32. `compare_bits` BER, 0→1 / 1→0 çevrilmeleri, en uzun hata patlaması ve bayt başına hata haritası verir. Kanal, link bütçesinden (OOK: `BER = 0.5*erfc(sqrt(SNR)/(2*sqrt2))`) türetilen BER ile tohumlu (deterministik) bit çevirir. Kopan kanalda tüm bitler "kayıp" sayılır (sessiz sıfır olarak doğru sayılmaz).
 - `backend/optics.py`: ABCD matrisleri, Gauss ışını, lens ön ayarları ve `lens_link_budget`.
 - `backend/numerics.py`: integral (trapezoid, Simpson, Romberg, Gauss-Legendre), ODE (Euler, RK4, RK45), türev ve yakınsama analizi.
+- `backend/mobile.py`: hareket eden verici (ör. 500 km/sa) ile sabit alıcı arasındaki optik bağlantı; takip hatası, Doppler, temas süresi ve aktarılan veri.
 
 Yeni API uç noktaları:
 
 - `POST /api/bitcheck`: metin yükü, mesafe, lens ön ayarı ve seed ile uçtan uca bit/CRC raporu
 - `GET /api/optics/presets`: lens ön ayarları listesi
 - `POST /api/optics/link-gain`: mesafe listesi için lens kazancı / link bütçesi
+- `POST /api/mobile-link`: hareketli vericiden sabit alıcıya bağlantı (hız, rota, takip gecikmesi, veri miktarı)
 - `POST /api/numerics/convergence`: izin verilen yöntemlerle (trapezoid, simpson, gauss_legendre, euler, rk4) hata tablosu ve yakınsama mertebesi
 
 ## Grafikler

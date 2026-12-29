@@ -62,6 +62,13 @@
 .v2-chart { width: 100%; }
 .v2-chart svg { width: 100%; height: auto; display: block; }
 .v2-seg-tabs { display: inline-flex; gap: 4px; }
+/* hareketli verici */
+/* büyük harf birimleri bozar: µrad -> MRAD, mW -> MW */
+#v2-pane-mobile label { text-transform: none; }
+.v2-input:disabled { opacity: 0.45; cursor: not-allowed; }
+.mb-verdict { font-size: 0.82rem; color: var(--text-primary); margin-left: 6px; }
+.mb-stat .result-value { font-size: 0.95rem; }
+.mb-time { flex: 1 1 160px; min-width: 0; }
 .v2-anom-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .v2-anom-item { display: flex; justify-content: space-between; align-items: center; background: var(--bg-input); border-radius: 6px; padding: 4px 8px; font-size: 0.68rem; color: var(--text-secondary); }
 .v2-anom-item button { background: none; border: none; color: var(--accent-rose); cursor: pointer; font-size: 0.8rem; }

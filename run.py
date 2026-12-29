@@ -30,12 +30,14 @@ OPTIONAL = {"matplotlib": "test grafikleri (--report)", "pytest": "testler (--te
 BACKEND_MODULES = [
     "backend.engine", "backend.optics", "backend.numerics", "backend.materials",
     "backend.bitcheck", "backend.propagation3d", "backend.arq", "backend.duplex",
+    "backend.mobile",
     "backend.comsol", "backend.lens_stack", "backend.lens_stack_api", "backend.app",
 ]
 
 FRONTEND_FILES = [
     "index.html", "style.css", "ui-v2.css", "engine.js", "comsol.js", "renderer.js",
     "app.js", "viz3d.js", "duplex.js", "lens-designer.js",
+    "mobile.js",
 ]
 
 PANELS = [
