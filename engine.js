@@ -74,8 +74,12 @@ const ATM_CONSTANTS = {
     Cn2_strong: 1e-13,    // m^(-2/3) - strong (near ground, hot)
 };
 
-// ── En kötü durum sabitleri (backend/worstcase.py ile aynı; bkz. reports/pesimistik_model.md) ──
-const WORST_CASE = {
+// ── Hesap modu sabitleri ──
+// pessimistic: en kötü durum (backend/worstcase.py ile aynı; bkz. reports/pesimistik_model.md)
+// optimistic: nominal durum
+const PROFILES = {};
+PROFILES.pessimistic = {
+    WORST: true,
     VISIBILITY_KM: { clear: 10, haze: 2, fog: 0.2, storm: 0.05 },
     NOMINAL_CLEAR_DB_KM: 0.2,     // taban: Kim açık hava yasası orta kızılötesinde bunun altına iner
     RAIN_MM_H: 50,
@@ -90,6 +94,32 @@ const WORST_CASE = {
     CROSSTALK_DB: 3,
     LATENCY_FACTOR: 1.2
 };
+PROFILES.optimistic = Object.assign({}, PROFILES.pessimistic, {
+    WORST: false,                 // nominal hava değerleri, yalnız düz (top-hat) yakalama oranı
+    CN2_FACTOR: 1,
+    FADE_Z: 1.645,                // %95
+    RYTOV_PEAK: Infinity,
+    SYSTEM_LOSS_DB: 0,
+    RESIDUAL_POINTING: 0,
+    DIVERGENCE_FACTOR: 1,
+    CROSSTALK_DB: 0,
+    LATENCY_FACTOR: 1
+});
+
+// Etkin profil: nesne yerinde güncellenir, dışarıda tutulan referanslar geçerli kalır.
+const WORST_CASE = Object.assign({}, PROFILES.pessimistic);
+let calcMode = 'pessimistic';
+let modeEpoch = 0; // her mod değişiminde artar; eski isteklerin yanıtını ayırt etmek için
+
+function setMode(mode) {
+    if (mode === calcMode || !Object.prototype.hasOwnProperty.call(PROFILES, mode)) return false;
+    calcMode = mode;
+    modeEpoch++;
+    Object.assign(WORST_CASE, PROFILES[mode]);
+    return true;
+}
+const getMode = () => calcMode;
+const getModeEpoch = () => modeEpoch;
 
 // ── Atmosphere Grid (6 km scale) ─────────────────────────────
 class AtmosphereGrid {
@@ -481,7 +511,7 @@ class AtmosphericLoss {
      * @param {number} wavelengthNm - wavelength in nm
      */
     static absorptionLoss(distance_m, weather = 'clear', wavelengthNm = 1550, visibilityKm = null) {
-        // Atmospheric attenuation coefficient (dB/km), worst case of each weather class
+        // Atmospheric attenuation coefficient (dB/km); worst case of each weather class in pessimistic mode
         const W = WORST_CASE;
         const kim = (V, q) => (10 / Math.LN10) * (3.91 / V) * Math.pow(550 / wavelengthNm, q);
         const kimQ = (V) => V > 50 ? 1.6 : V > 6 ? 1.3 : V > 1 ? 0.16 * V + 0.34 : V > 0.5 ? V - 0.5 : 0;
@@ -490,7 +520,16 @@ class AtmosphericLoss {
         // an explicit visibility wins for clear / haze / fog / storm
         const V = (visibilityKm !== null && visibilityKm > 0) ? visibilityKm : W.VISIBILITY_KM[weather];
         let alpha_dB_km;
-        if (weather === 'rain') {
+        if (!W.WORST) {
+            const Vn = (dflt) => (visibilityKm !== null && visibilityKm > 0) ? visibilityKm : dflt;
+            if (weather === 'rain') alpha_dB_km = 6.0;
+            else if (weather === 'snow') alpha_dB_km = 20.0;
+            else if (weather === 'haze' || weather === 'fog') {
+                const v = Vn(weather === 'fog' ? 0.5 : 4.0);
+                alpha_dB_km = kim(v, kimQ(v));
+            } else if (weather === 'storm') alpha_dB_km = kim(Vn(0.1), 0) + 12.0 + 20.0;
+            else alpha_dB_km = 0.2;
+        } else if (weather === 'rain') {
             alpha_dB_km = rain(W.RAIN_MM_H);
         } else if (weather === 'snow') {
             alpha_dB_km = snow();
@@ -507,7 +546,7 @@ class AtmosphericLoss {
 
         const alpha_Np_m = alpha_dB_km * Math.log(10) / 10 / 1000;
         const transmission = Math.exp(-alpha_Np_m * distance_m);
-        const loss_dB = -10 * Math.log10(Math.max(1e-300, transmission));
+        const loss_dB = -10 * Math.log10(W.WORST ? Math.max(1e-300, transmission) : transmission);
 
         return {
             alpha_dB_km,
@@ -527,8 +566,10 @@ class AtmosphericLoss {
     static geometricLoss(distance_m, beamDivergenceRad = 1e-3, receiverDiameterM = 0.1, beamDiameterM = 0.004, pointingErrorRad = 0) {
         const beamDiamAtReceiver = beamDiameterM + 2 * beamDivergenceRad * distance_m;
         const ratio = receiverDiameterM / beamDiamAtReceiver;
-        // worse of the top-hat ratio and the Gaussian encircled power
-        const capturedFraction = Math.min(ratio * ratio, -Math.expm1(-2 * ratio * ratio));
+        // pessimistic: worse of the top-hat ratio and the Gaussian encircled power
+        const capturedFraction = WORST_CASE.WORST
+            ? Math.min(ratio * ratio, -Math.expm1(-2 * ratio * ratio))
+            : Math.min(1, ratio * ratio);
         const pointingOffsetM = distance_m * Math.tan(Math.max(0, pointingErrorRad));
         const beamRadiusM = beamDiamAtReceiver / 2;
         const pointingCoupling = Math.exp(-2 * Math.pow(pointingOffsetM / Math.max(1e-12, beamRadiusM), 2));
@@ -1307,5 +1348,6 @@ window.FSOEngine = {
     vectorialSnellLaw, verifySnellLaw,
     RayTracer, DataTransmissionSimulator,
     AtmosphericLoss, ATM_CONSTANTS, WORST_CASE,
+    setMode, getMode, getModeEpoch,
     LensSystem, EnvironmentPresets, ComprehensiveTransmissionTest
 };

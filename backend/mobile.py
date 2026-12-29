@@ -1,8 +1,9 @@
 """Moving-transmitter FSO link to a fixed receiver at the origin (POST /api/mobile-link).
 
 SI units inside.  Contract and model limits: reports/api_contract_v2.md.
-Worst-case model (reports/pesimistik_model.md): 99.9 % jitter, latency x LATENCY_FACTOR,
+Pessimistic mode (reports/pesimistik_model.md): 99.9 % jitter, latency x LATENCY_FACTOR,
 acquisition time at the start of every contact window, no data while margin <= 0.
+Optimistic mode: mean jitter pointing loss, no acquisition time, data integrated over all samples.
 """
 from __future__ import annotations
 
@@ -96,7 +97,7 @@ def point_ahead(pos, vel):
 
 
 def engine_budget(cfg, r, pointing_error_rad=0.0):
-    """Engine (worst-case) link budget at range r; cfg["cn2"] is nominal."""
+    """Engine link budget (current mode) at range r; cfg["cn2"] is nominal."""
     return AtmosphericLoss.linkBudget({
         "distance_m": float(r), "laserPower_W": cfg["laserPowerMw"] / 1000.0,
         "weather": cfg["weather"], "wavelengthNm": cfg["wavelengthNm"],
@@ -109,6 +110,17 @@ def engine_budget(cfg, r, pointing_error_rad=0.0):
 def aligned_budgets(cfg, ranges):
     """Budget with zero tracking error at each range (the residual error is included)."""
     return [engine_budget(cfg, r) for r in ranges]
+
+
+def pointing_loss_dB(r, w, error, jitter):
+    """Optimistic mode: mean loss of exp(-2 rho^2/w^2) for a static offset plus Gaussian jitter
+    (rms per axis)."""
+    if error >= math.pi / 2:
+        return MAX_LOSS_DB
+    d, s = r * math.tan(error), r * jitter
+    den = w * w + 4.0 * s * s
+    loss = 10.0 * math.log10(den / (w * w)) + 10.0 / math.log(10.0) * 2.0 * d * d / den
+    return min(loss, MAX_LOSS_DB)
 
 
 def fixed_error_rad(cfg):
@@ -161,12 +173,19 @@ def link_series(cfg, t, ranges, budgets, errors):
     frame_bits = 8 * (cfg["segmentBytes"] + SEG_OVERHEAD_BYTES)
     payload_frac = cfg["segmentBytes"] / (cfg["segmentBytes"] + SEG_OVERHEAD_BYTES)
     nodes, weights = _hermegauss_weights(40)
-    extra = fixed_error_rad(cfg)
+    pessimistic = wc.is_pessimistic()
+    bias, jitter = cfg["biasUrad"] * 1e-6, cfg["jitterUrad"] * 1e-6
+    extra = fixed_error_rad(cfg) if pessimistic else bias
     rows = []
     for r, b, err in zip(ranges, budgets, errors):
         total = float(err) + extra
-        p_rx = max(engine_budget(cfg, r, min(total, MAX_ERROR_RAD))["P_rx_dBm"],
-                   b["P_rx_dBm"] - MAX_LOSS_DB)
+        if pessimistic:
+            p_rx = max(engine_budget(cfg, r, min(total, MAX_ERROR_RAD))["P_rx_dBm"],
+                       b["P_rx_dBm"] - MAX_LOSS_DB)
+            loss = b["P_rx_dBm"] - p_rx
+        else:
+            loss = pointing_loss_dB(float(r), 0.5 * b["geometric"]["beamDiamAtReceiver"], total, jitter)
+            p_rx = b["P_rx_dBm"] - loss
         # mean power for the fading channel: the scintillation penalty must not count twice
         ch = ArqChannel(p_rx_dBm=p_rx + b["scintPenalty_dB"], noise_rms_dBm=noise,
                         sigma_I2=scintillation_index_from_rytov(b["scintillation"]["sigma2_R"]))
@@ -175,13 +194,18 @@ def link_series(cfg, t, ranges, budgets, errors):
         ok = sum(w * math.exp(frame_bits * math.log1p(-e)) for w, e in zip(weights, bers) if e < 1.0)
         ok = min(1.0, ok)
         rows.append({"tracking_error_rad": float(err), "total_error_rad": total,
-                     "pointing_loss_dB": b["P_rx_dBm"] - p_rx, "p_rx_dBm": p_rx,
+                     "pointing_loss_dB": loss, "p_rx_dBm": p_rx,
                      "link_margin_dB": p_rx - sens, "link_up": p_rx - sens > 0, "ber": ber,
                      "frame_success": ok, "goodput_bps": cfg["bitrateBps"] * payload_frac * ok})
     t = np.asarray(t, dtype=float)
     margin = np.array([row["link_margin_dB"] for row in rows])
     windows = contact_windows([float(x) for x in t], list(margin))
     rate = np.array([row["goodput_bps"] for row in rows]) / 8.0
+    if not pessimistic:
+        delivered = np.concatenate([[0.0], np.cumsum(0.5 * (rate[1:] + rate[:-1]) * np.diff(t))])
+        for row, d in zip(rows, delivered):
+            row["delivered_bytes"] = float(d)
+        return rows, (t, delivered)
     knot_t, knot_d = data_volume(t, margin, rate, windows, cfg["acquisitionS"])
     for row, ti, d in zip(rows, t, np.interp(t, knot_t, knot_d)):
         row["delivered_bytes"] = float(d)
@@ -195,7 +219,8 @@ def link_totals(cfg, t, rows, knots):
     knot_t, knot_d = knots
     windows = contact_windows(times, [row["link_margin_dB"] for row in rows])
     contact = sum(b - a for a, b in windows)
-    usable = sum(max(0.0, b - a - cfg["acquisitionS"]) for a, b in windows)
+    acquisition = cfg["acquisitionS"] if wc.is_pessimistic() else 0.0
+    usable = sum(max(0.0, b - a - acquisition) for a, b in windows)
     delivered = float(knot_d[-1])
     payload = cfg["payloadMB"] * 1e6
     done = delivered >= payload
@@ -207,9 +232,29 @@ def link_totals(cfg, t, rows, knots):
     }
 
 
+def _max_latency_nominal(cfg, ranges, budgets, omega, ahead):
+    """Optimistic max_tolerable_latency (mean jitter loss)."""
+    bias, jitter = cfg["biasUrad"] * 1e-6, cfg["jitterUrad"] * 1e-6
+    best = math.inf
+    for r, b, w_los, pa in zip(ranges, budgets, omega, ahead):
+        r, w = float(r), 0.5 * b["geometric"]["beamDiamAtReceiver"]
+        spare = b["P_rx_dBm"] - cfg["receiverSensitivityDbm"]
+        if pointing_loss_dB(r, w, bias, jitter) > spare:
+            return None
+        s = r * jitter
+        den = w * w + 4.0 * s * s
+        d2 = (spare - 10.0 * math.log10(den / (w * w))) * math.log(10.0) / 10.0 * den / 2.0
+        e_max = math.atan(math.sqrt(max(0.0, d2)) / r)
+        if w_los > 0:
+            best = min(best, max(0.0, (e_max - bias - float(pa)) / float(w_los)))
+    return best if math.isfinite(best) else None
+
+
 def max_tolerable_latency(cfg, ranges, budgets, omega, ahead):
     """Largest reactive `latencyMs` (in s, before LATENCY_FACTOR) keeping margin >= 0 at every
     sample, for both divergence endpoints (error ~ omega * tau)."""
+    if not wc.is_pessimistic():
+        return _max_latency_nominal(cfg, ranges, budgets, omega, ahead)
     fixed = fixed_error_rad(cfg)
     best = math.inf
     for r, b, w_los, pa in zip(ranges, budgets, omega, ahead):

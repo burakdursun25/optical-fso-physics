@@ -373,7 +373,7 @@ class AtmosphereGrid:
             )
             + Cn2Base * np.exp(-altitude / 100.0)
         )
-        self.Cn2[:] = cn2.ravel() * wc.CN2_FACTOR        # worst case; applied only here
+        self.Cn2[:] = cn2.ravel() * wc.CN2_FACTOR        # mode factor; applied only here
 
     def _clamped_index(self, ix, iy, iz):
         ix = max(0, min(self.gridX - 1, int(ix)))
@@ -449,9 +449,21 @@ def verifySnellLaw(n1, n2, cosTheta_i, cosTheta_t):
 class AtmosphericLoss:
     @staticmethod
     def absorptionLoss(distance_m, weather="clear", wavelengthNm=1550.0, visibility_km=None):
-        # Attenuation coefficient in dB/km: the worst value inside the selected weather class
+        # Attenuation coefficient in dB/km: the nominal or (pessimistic) worst value of the class
         V = float(visibility_km) if (visibility_km is not None and visibility_km > 0) else None
-        if weather == "rain":
+        if not wc.is_pessimistic():
+            if weather == "rain":
+                alpha_dB_km = 6.0
+            elif weather == "snow":
+                alpha_dB_km = 20.0
+            elif weather in ("haze", "fog"):
+                alpha_dB_km = wc.kim_alpha_dB_km(V or (0.5 if weather == "fog" else 4.0), wavelengthNm)
+            elif weather == "storm":
+                # severe fog (q = 0) + heavy rain 12 + snow 20
+                alpha_dB_km = (10.0 / math.log(10.0)) * (3.91 / (V or 0.1)) + 12.0 + 20.0
+            else:
+                alpha_dB_km = wc.NOMINAL_CLEAR_DB_KM
+        elif weather == "rain":
             alpha_dB_km = wc.rain_alpha_dB_km(wc.RAIN_RATE_MM_H)
         elif weather == "snow":
             alpha_dB_km = wc.snow_alpha_dB_km(wc.SNOW_RATE_MM_H, wavelengthNm)
@@ -485,8 +497,9 @@ class AtmosphericLoss:
                       beamDiameterM=0.004, pointingErrorRad=0.0):
         beamDiamAtReceiver = beamDiameterM + 2.0 * beamDivergenceRad * distance_m
         ratio = receiverDiameterM / beamDiamAtReceiver
-        # worst of the top-hat area ratio and the Gaussian encircled power
-        capturedFraction = min(1.0, ratio * ratio, -math.expm1(-2.0 * ratio * ratio))
+        capturedFraction = min(1.0, ratio * ratio)
+        if wc.is_pessimistic():   # worst of the top-hat area ratio and the Gaussian encircled power
+            capturedFraction = min(capturedFraction, -math.expm1(-2.0 * ratio * ratio))
         pointingOffsetM = distance_m * math.tan(max(0.0, pointingErrorRad))
         beamRadiusM = beamDiamAtReceiver / 2.0
         pointingCoupling = math.exp(-2.0 * math.pow(pointingOffsetM / max(1e-12, beamRadiusM), 2.0))
@@ -525,8 +538,9 @@ class AtmosphericLoss:
 
     @staticmethod
     def linkBudget(params=None):
-        """Worst-case budget (reports/pesimistik_model.md).  `Cn2` is taken literally (callers
-        have already applied CN2_FACTOR); `pointingErrorRad` comes on top of the residual error."""
+        """Budget of the current mode (worst case: reports/pesimistik_model.md).  `Cn2` is taken
+        literally (callers have already applied CN2_FACTOR); `pointingErrorRad` comes on top of
+        the residual error."""
         if params is None:
             params = {}
 

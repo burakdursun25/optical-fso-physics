@@ -233,7 +233,7 @@ def propagate_beam_3d(grid, source: Sequence[float], target: Sequence[float],
                       w0: Optional[float] = None, wavelength: float = 1550e-9,
                       lens_preset: Optional[str] = None, n_samples: int = 200,
                       n_rays: int = 16, seed: int = 0, weather: str = "clear",
-                      rx_radius: float = 0.05, m2: float = wc.M2,
+                      rx_radius: float = 0.05, m2: Optional[float] = None,
                       anomalies: Optional[List[Dict]] = None,
                       max_voxels: int = 2000, min_voxel_score: float = 0.02) -> Dict:
     """Propagate a Gaussian beam from source to target through `grid`.
@@ -244,6 +244,8 @@ def propagate_beam_3d(grid, source: Sequence[float], target: Sequence[float],
     local fog patches, delta_T a hot/cold air bubble (changes n), cn2_factor a
     turbulent pocket.  Returns a JSON-serialisable dict (see module docstring and
     reports/api_contract_v2.md)."""
+    if m2 is None:
+        m2 = wc.M2
     if not 2 <= int(n_samples) <= MAX_SAMPLES:
         raise ValueError(f"n_samples must be within [2, {MAX_SAMPLES}]")
     if not 3 <= int(n_rays) <= MAX_RAYS:
@@ -327,11 +329,15 @@ def propagate_beam_3d(grid, source: Sequence[float], target: Sequence[float],
     f_att, f_cn2, f_grad = score_components(alpha_loc, cn2_loc, gn_loc)
     local_score = W_ATT * f_att + W_CN2 * f_cn2 + W_GRAD * f_grad
 
-    # worst case: 99.9 % wander along the refraction offset.  A wider beam can catch an offset
-    # receiver better, so the narrowest beam in the tolerance band is evaluated as well.
-    offset = defl + wc.WANDER_QUANTILE * wander
-    ap = np.array([min(pointing_coupling(float(w), rx_radius, float(off))
-                       for w in (w_lt[i], w_geo[i] / wc.DIVERGENCE_FACTOR))
+    if wc.is_pessimistic():
+        # worst case: 99.9 % wander along the refraction offset.  A wider beam can catch an offset
+        # receiver better, so the narrowest beam in the tolerance band is evaluated as well.
+        offset = defl + wc.WANDER_QUANTILE * wander
+        widths = (w_lt, w_geo / wc.DIVERGENCE_FACTOR)
+    else:
+        offset = np.sqrt(defl ** 2 + wander ** 2)
+        widths = (w_lt,)
+    ap = np.array([min(pointing_coupling(float(w[i]), rx_radius, float(off)) for w in widths)
                    for i, off in enumerate(offset)])
     system_loss_dB = wc.SYSTEM_LOSS_DB + wc.POINTING_LOSS_DB     # hardware + residual pointing
     power_frac = np.power(10.0, -(cum_atten + system_loss_dB) / 10.0) * lens_T * ap

@@ -21,7 +21,7 @@ Channel physics per direction (src -> dst), same atmosphere both ways:
   scintillation index from Rytov(Cn2, d, lambda) -> log-normal fading
   crosstalk (near-end) into dst's receiver, from dst's OWN transmitter:
          P_xt = P_tx(dst) - near_end_coupling_dB - filter_isolation_dB(dst) + CROSSTALK_DB
-  Worst case (reports/pesimistik_model.md): M^2 = 1.2, system + residual pointing loss,
+  Pessimistic mode only (reports/pesimistik_model.md): M^2 = 1.2, system + residual pointing loss,
   Cn2 x CN2_FACTOR, and margin/viable include the 99.9 % fade margin (p_rx is the mean).
          SNR = P_rx^2 / (sigma_noise^2 + P_xt^2)
 Fading is independent per slot and per direction with cross-direction correlation
@@ -107,7 +107,7 @@ def link_budget(src: Terminal, dst: Terminal, distance_m: float, weather: str = 
         k = 2.0 * math.pi / lam
         sigma_I2 = scintillation_index_from_rytov(1.23 * cn2 * wc.CN2_FACTOR * k ** (7.0 / 6.0) * distance_m ** (11.0 / 6.0))
     xt = dst.tx_power_dBm - dst.near_end_coupling_dB - dst.filter_isolation_dB + wc.CROSSTALK_DB
-    fade = wc.fade_margin_dB(sigma_I2)
+    fade = wc.fade_margin_dB(sigma_I2) if wc.is_pessimistic() else 0.0
     ch = ArqChannel(p_rx_dBm=p_rx, noise_rms_dBm=dst.noise_rms_dBm, sigma_I2=sigma_I2,
                     interference_dBm=xt)
     clean = ArqChannel(p_rx_dBm=p_rx, noise_rms_dBm=dst.noise_rms_dBm)

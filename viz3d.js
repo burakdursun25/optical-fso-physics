@@ -607,10 +607,12 @@
     }
 
     async function run() {
+        st.ran = true;
         const btn = $('v3-run');
         btn.disabled = true; btn.textContent = '⏳ Hesaplanıyor…';
         const body = buildRequest();
         const r = await window.FSOApi('/api/propagation3d', body);
+        if (r.stale) return null;
         btn.disabled = false; btn.textContent = '🛰️ 3B Yayılımı Hesapla';
         if (!r.ok) {
             log('error', '3B yayılım hatası: ' + r.error);
@@ -747,6 +749,16 @@
         drawInsets();
         bus.addEventListener('lens-changed', () => { drawInsets(); if (st.three && st.result) buildLenses(); });
         window.addEventListener('resize', drawInsets);
+        const summary0 = $('v3-summary').innerHTML, hotspot0 = $('v3-hotspot').innerHTML;
+        bus.addEventListener('mode-changed', () => {
+            st.regions = null; // tekrar bantları eski moda ait
+            if (!st.ran) { if (st.three) buildRegions(); return; }
+            st.result = null;
+            rebuildAll();
+            $('v3-summary').innerHTML = summary0;
+            $('v3-hotspot').innerHTML = hotspot0;
+            run();
+        });
         setTimeout(() => { run(); }, 500); // ilk açılışta otomatik hesapla
     }
 

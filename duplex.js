@@ -109,8 +109,8 @@
         <div class="v2-card" style="margin-top:12px"><h4>⚙️ Bağlantı ve ARQ ayarları</h4>
             <div class="v2-grid cols-4">
                 <div class="v2-field"><label>Mesafe (m) </label><input class="v2-input" id="dx-dist" type="number" min="1" value="2000"></div>
-                <div class="v2-field"><label>Hava</label><select id="dx-weather"><option value="clear">Açık (görüş 10 km)</option><option value="haze">Puslu (görüş 2 km)</option><option value="fog">Sisli (görüş 0,2 km)</option><option value="rain">Yağmur (50 mm/sa)</option><option value="snow">Kar (5 mm/sa)</option><option value="storm">Fırtına (görüş 0,05 km)</option></select></div>
-                <div class="v2-field"><label>Cn² (hesapta ×10)</label><select id="dx-cn2"><option value="1e-16">1e-16 (zayıf)</option><option value="1e-15" selected>1e-15</option><option value="1e-14">1e-14 (orta)</option><option value="1e-13">1e-13 (güçlü)</option></select></div>
+                <div class="v2-field"><label>Hava</label><select id="dx-weather"><option value="clear" data-opt="Açık">Açık (görüş 10 km)</option><option value="haze" data-opt="Pus">Puslu (görüş 2 km)</option><option value="fog" data-opt="Sis">Sisli (görüş 0,2 km)</option><option value="rain" data-opt="Yağmur">Yağmur (50 mm/sa)</option><option value="snow" data-opt="Kar">Kar (5 mm/sa)</option><option value="storm" data-opt="Fırtına">Fırtına (görüş 0,05 km)</option></select></div>
+                <div class="v2-field"><label><span>Cn²<span class="pes-only"> (hesapta ×10)</span></span></label><select id="dx-cn2"><option value="1e-16">1e-16 (zayıf)</option><option value="1e-15" selected>1e-15</option><option value="1e-14">1e-14 (orta)</option><option value="1e-13">1e-13 (güçlü)</option></select></div>
                 <div class="v2-field"><label>Bit hızı</label><select id="dx-rate"><option value="1e6">1 Mb/s</option><option value="1e8">100 Mb/s</option><option value="1e9" selected>1 Gb/s</option><option value="1e10">10 Gb/s</option></select></div>
                 <div class="v2-field"><label>Segment (bayt)</label><input class="v2-input" id="dx-seg" type="number" min="1" max="255" value="8"></div>
                 <div class="v2-field"><label>Maks. tekrar</label><input class="v2-input" id="dx-retries" type="number" min="0" max="200" value="5"></div>
@@ -306,6 +306,7 @@
         err.style.display = 'none';
         btn.disabled = true; btn.textContent = '⏳ Simüle ediliyor…';
         const r = await window.FSOApi('/api/duplex', duplexBody());
+        if (r.stale) return;
         btn.disabled = false; btn.textContent = '📡 Full-Duplex İletişimi Başlat';
         if (!r.ok) {
             err.style.display = 'block'; err.textContent = r.error;
@@ -356,6 +357,7 @@
         body.distanceM = num('aq-dist', 1000);
         if ($('aq-use3d').checked && window.Viz3D) body.propagation = window.Viz3D.buildRequest();
         const r = await window.FSOApi('/api/arq', body);
+        if (r.stale) return;
         btn.disabled = false; btn.textContent = '🔁 ARQ Çalıştır';
         if (!r.ok) { err.style.display = 'block'; err.textContent = r.error; log('error', 'ARQ hatası: ' + r.error); return; }
         const a = r.data;
@@ -404,6 +406,18 @@
         bus.addEventListener('propagation-ready', () => ['dx', 'aq'].forEach(sync3d));
         $('dx-run').addEventListener('click', runDuplex);
         $('aq-run').addEventListener('click', runArq);
+        // mod değişince sonuçlar silinir (3B sonucu da yenilendiği için otomatik yeniden çalıştırılmaz)
+        const idle = ['dx', 'aq'].map((px) => [px, $(px + '-run').textContent]);
+        bus.addEventListener('mode-changed', () => {
+            stopTimeline();
+            dx.res = null; dx.dir = 'A→B';
+            idle.forEach(([px, text]) => {
+                $(px + '-out').innerHTML = '';
+                $(px + '-error').style.display = 'none';
+                $(px + '-run').textContent = text;
+                $(px + '-run').disabled = false;
+            });
+        });
     }
 
     document.addEventListener('DOMContentLoaded', init);

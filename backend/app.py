@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 import logging
 import math
 import os
@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 import numpy as np
 from pydantic import BaseModel, Field, model_validator
+from starlette.datastructures import Headers
 
 from backend.engine import (Vec3, AtmosphereGrid, RayTracer, DataTransmissionSimulator,
                              AtmosphericLoss, vectorialSnellLaw, verifySnellLaw,
@@ -37,6 +38,27 @@ def internal_server_error(error: Exception) -> HTTPException:
 # ── Frontend statik dosyaları sun ───────────────────────────
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+class ModeMiddleware:
+    """X-FSO-Mode header -> worstcase mode for this request.  Pure ASGI, so the contextvar reaches
+    body validation and the sync endpoints in the threadpool."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        mode = Headers(scope=scope).get("x-fso-mode", worstcase.DEFAULT_MODE)
+        if mode not in worstcase.MODES:
+            response = JSONResponse({"detail": "X-FSO-Mode must be 'optimistic' or 'pessimistic'"},
+                                    status_code=422)
+            return await response(scope, receive, send)
+        with worstcase.use_mode(mode):
+            await self.app(scope, receive, send)
+
+
+app.add_middleware(ModeMiddleware)   # added before CORS, so CORS wraps it (also its 422)
+
 _CORS_ORIGINS = [origin.strip() for origin in os.getenv("FSO_CORS_ORIGINS", "").split(",") if origin.strip()]
 if _CORS_ORIGINS:
     app.add_middleware(
@@ -44,7 +66,7 @@ if _CORS_ORIGINS:
         allow_origins=_CORS_ORIGINS,
         allow_credentials=False,
         allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-FSO-Mode"],
     )
 
 # ── Pydantic Request Models ──────────────────────────────────
@@ -319,7 +341,7 @@ def serve_ui_v2_css():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "backend": "python"}
+    return {"status": "ok", "backend": "python", "modes": list(worstcase.MODES)}
 
 @app.post("/api/simulate")
 def simulate(p: SimParams):
@@ -348,7 +370,8 @@ def _send_data_end_to_end(params, p, trace, link_budget, sourcePos, targetPos, r
     # noise floor such that BER = 1e-9 exactly at the receiver sensitivity (P/noise = 12 -> SNR 144)
     noise_dBm = p.receiverSensitivity_dBm - 10.0 * math.log10(12.0)
     sigma_I2 = propagation3d.scintillation_index_from_rytov(float(link_budget["scintillation"]["sigma2_R"]))
-    # mean power: ArqChannel applies the 99.9 % fade itself, so undo the budget's fade penalty
+    # mean power: ArqChannel applies the fading itself, so undo the budget's fade penalty
+    # (both modes; branch `optimistic` counted the fade twice here)
     channel = arq_mod.ArqChannel(p_rx_dBm=float(link_budget["P_rx_dBm"] + link_budget["scintPenalty_dB"]),
                                  noise_rms_dBm=noise_dBm,
                                  sigma_I2=sigma_I2, fading_rho=0.0,
@@ -546,7 +569,7 @@ def run_tests():
     # Test 8: Beer-Lambert absorption (6 km clear)
     try:
         loss = AtmosphericLoss.absorptionLoss(6000.0, "clear", 1550.0)
-        expectedLoss_dB = worstcase.CLEAR_ALPHA_DB_KM * 6.0   # worst-case clear air
+        expectedLoss_dB = worstcase.CLEAR_ALPHA_DB_KM * 6.0   # clear air of the mode
         pass_t8 = abs(loss["loss_dB"] - expectedLoss_dB) < 0.5
         test_results.append({"name": "T8 – Beer-Lambert 6km clear", "pass": pass_t8, "error": f"{loss['loss_dB']:.2f} dB (beklenen ~{expectedLoss_dB:.1f} dB)"})
     except Exception:
@@ -974,7 +997,7 @@ class Propagation3DParams(BaseModel):
     nRays: int = Field(16, ge=3, le=24)
     seed: int = Field(0, ge=0, le=2**31 - 1)
     rxRadiusM: float = Field(0.05, gt=0.0, le=10.0)
-    m2: float = Field(worstcase.M2, ge=1.0, le=10.0)
+    m2: float = Field(default_factory=lambda: worstcase.M2, ge=1.0, le=10.0)
     maxVoxels: int = Field(2000, ge=1, le=4000)
     anomalies: List[AnomalyParams] = Field(default_factory=list, max_length=8)
     distanceM: Optional[float] = Field(None, ge=100.0, le=20000.0)
@@ -1057,7 +1080,8 @@ class ArqParams(BaseModel):
     txPowerDbm: float = Field(10.0, ge=-60.0, le=60.0)
     wavelengthNm: float = Field(1550.0, ge=200.0, le=20000.0)
     rxRadiusM: float = Field(0.025, gt=0.0, le=10.0)
-    atmosDbPerKm: float = Field(worstcase.CLEAR_ALPHA_DB_KM, ge=0.0, le=1000.0)
+    atmosDbPerKm: float = Field(default_factory=lambda: worstcase.CLEAR_ALPHA_DB_KM,
+                                ge=0.0, le=1000.0)
     fixedLossDb: float = Field(3.0, ge=0.0, le=100.0)
     extraLossDb: float = Field(0.0, ge=-50.0, le=200.0)
     noiseRmsDbm: float = Field(-30.0, ge=-120.0, le=0.0)

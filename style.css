@@ -150,6 +150,34 @@ body::before {
     50% { opacity: 0.7; box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
 }
 
+/* ── Hesap modu anahtarı ────────────────────────────────────── */
+.mode-switch {
+    display: inline-flex;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+}
+
+.mode-switch button {
+    padding: 5px 14px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font: 600 0.78rem 'Inter', sans-serif;
+    cursor: pointer;
+}
+
+.mode-switch button[aria-pressed="true"] { color: #0a0e1a; }
+.mode-switch button[data-mode="optimistic"][aria-pressed="true"] { background: var(--accent-emerald); }
+.mode-switch button[data-mode="pessimistic"][aria-pressed="true"] { background: var(--accent-amber); }
+.mode-switch button:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 2px; }
+
+:root[data-mode="optimistic"] .pes-only,
+:root:not([data-mode="optimistic"]) .opt-only { display: none; }
+
 /* ── Main Layout ────────────────────────────────────────────── */
 .app-layout {
     position: relative;

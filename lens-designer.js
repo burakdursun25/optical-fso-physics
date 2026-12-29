@@ -37,18 +37,30 @@
     const log = (t, m) => app().log(t, m);
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+    // POST (hesap) isteklerinde mod değişirse yanıt {stale: true} döner: çağıran hiçbir şey göstermemeli.
     async function api(path, body) {
-        const opt = body === undefined ? {} : {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        const mode = window.FSOEngine.getMode();
+        const epoch = window.FSOEngine.getModeEpoch();
+        const stale = () => body !== undefined && epoch !== window.FSOEngine.getModeEpoch();
+        const headers = { 'X-FSO-Mode': mode };
+        const opt = body === undefined ? { headers } : {
+            method: 'POST', headers: Object.assign(headers, { 'Content-Type': 'application/json' }), body: JSON.stringify(body),
         };
-        let res;
+        if (body !== undefined && mode === 'optimistic' && app().health) {
+            const h = await app().health();
+            if (stale()) return { ok: false, stale: true };
+            if (h && !(h.modes || []).includes(mode)) {
+                return { ok: false, error: 'Python sunucusu eski: Optimistik modu desteklemiyor. Sunucuyu yeniden başlatın (python3 run.py).' };
+            }
+        }
+        let res, data = null;
         try {
             res = await fetch(app().BACKEND_URL + path, opt);
         } catch (e) {
-            return { ok: false, error: 'Backend\'e ulaşılamadı (Python sunucusu çalışıyor mu?)' };
+            return stale() ? { ok: false, stale: true } : { ok: false, error: 'Backend\'e ulaşılamadı (Python sunucusu çalışıyor mu?)' };
         }
-        let data = null;
         try { data = await res.json(); } catch (e) { /* yoksay */ }
+        if (stale()) return { ok: false, stale: true };
         if (!res.ok) {
             let msg = (data && data.detail) || ('HTTP ' + res.status);
             if (Array.isArray(msg)) msg = msg.map((m) => (m.loc ? m.loc.slice(1).join('.') + ': ' : '') + m.msg).join('; ');
@@ -652,7 +664,7 @@
         const T = S.terminals[key];
         const my = (T._stackSeq = (T._stackSeq || 0) + 1);
         const r = await api('/api/lens/stack', stackBody(T));
-        if (my !== T._stackSeq) return r;      // daha yeni bir istek var: eski yanıtı yoksay
+        if (r.stale || my !== T._stackSeq) return r;      // mod değişti ya da daha yeni bir istek var: eski yanıtı yoksay
         if (!r.ok) {
             T.design = null; T.stackResult = null; T.error = r.error;
             log('warn', `🔬 Lens yığını (${key}): ${r.error}`);
@@ -668,6 +680,7 @@
         const T = S.terminals[key];
         const my = ++reqSeq;
         const r = await api('/api/lens/design', requestBody(T));
+        if (r.stale) return r;
         if (my !== reqSeq && key === currentTerm) { /* eski yanıt: yine de kaydet */ }
         if (!r.ok) {
             T.design = null; T.error = r.error;
@@ -688,7 +701,7 @@
         }
         drawLensSection(R.canvas, T.design, { emptyText: T.error ? 'Tasarım yapılamadı' : (T.mode === 'stack' ? 'Lens yığını bekleniyor…' : 'Lens tasarımı bekleniyor…') });
         const res = T.design;
-        if (!res) { R.readouts.innerHTML = ''; return; }
+        if (!res || res.stale) { R.readouts.innerHTML = ''; return; }
         if (res.stack) { renderStackReadouts(res.stack); return; }
         const d = res.design;
         const rows = [
@@ -796,6 +809,14 @@
         });
         R.copy.addEventListener('change', () => { if (R.copy.checked) scheduleDesign(); });
         window.addEventListener('resize', () => render(S.terminals[currentTerm]));
+        bus.addEventListener('mode-changed', async () => {
+            // geometri ve iletim 3B/duplex için kalır; bağlantı değerleri yeni modda yeniden hesaplanana dek gizlenir
+            ['A', 'B'].forEach((k) => { const T = S.terminals[k]; if (T.design) T.design.stale = true; T.error = null; });
+            render(S.terminals[currentTerm]);
+            await designTerminal('A');
+            await designTerminal('B');
+            render(S.terminals[currentTerm]);
+        });
         const p = app().getParams();
         ['grid-x', 'cell-size', 'receiver-diameter'].forEach((id) => {
             const el = document.getElementById(id);

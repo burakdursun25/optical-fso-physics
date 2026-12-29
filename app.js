@@ -10,7 +10,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const { Vec3, AtmosphereGrid, vectorialSnellLaw, verifySnellLaw,
             RayTracer, DataTransmissionSimulator,
             AtmosphericLoss, ATM_CONSTANTS, WORST_CASE,
+            setMode, getMode, getModeEpoch,
             LensSystem, EnvironmentPresets, ComprehensiveTransmissionTest } = window.FSOEngine;
+
+    const bus = (window.FSOBus = window.FSOBus || new EventTarget());
+    const MODE_KEY = 'fso-mode';
+    const MODE_NAMES = { optimistic: 'Optimistik', pessimistic: 'Pesimistik' };
+    // setMode geçersiz değeri yok sayar; varsayılan pesimistik kalır
+    try { setMode(localStorage.getItem(MODE_KEY)); } catch (e) { /* depolama kapalı */ }
+    const isPessimistic = () => getMode() === 'pessimistic';
+    const modeHeaders = (extra) => Object.assign({ 'X-FSO-Mode': getMode() }, extra);
+    const JSON_TYPE = { 'Content-Type': 'application/json' };
 
     // ── DOM Elements ──────────────────────────────────────────
     const topCanvas    = document.getElementById('canvas-top');
@@ -110,32 +120,53 @@ document.addEventListener('DOMContentLoaded', () => {
 
     comsolBridge = new COMSOLBridge();
 
-    async function checkBackendStatus() {
-        const statusEl = document.getElementById('backend-status');
-        try {
+    // /api/health bir kez okunur; yanıt alınamazsa sonraki çağrı yeniden dener
+    let healthPromise = null;
+    function health() {
+        if (!healthPromise) {
             const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 1000);
-            const res = await fetch(`${BACKEND_URL}/api/health`, { signal: controller.signal });
-            clearTimeout(timeoutId);
-            const data = await res.json();
-            if (data.status === 'ok' && data.backend === 'python') {
-                usePythonBackend = true;
-                statusEl.style.background = 'rgba(16, 185, 129, 0.08)';
-                statusEl.style.borderColor = 'rgba(16, 185, 129, 0.2)';
-                statusEl.style.color = 'var(--accent-emerald)';
-                statusEl.innerHTML = '<span class="dot" style="background: var(--accent-emerald)"></span>Backend: Python (FastAPI)';
-                log('info', 'Python backend tespit edildi. Fizik hesaplamaları Python üzerinde yürütülecek.');
-                return;
-            }
-        } catch (e) {
-            // fallback to JS
+            const timeoutId = setTimeout(() => controller.abort(), 5000);
+            healthPromise = fetch(`${BACKEND_URL}/api/health`, { signal: controller.signal })
+                .then((res) => res.json())
+                .catch(() => { healthPromise = null; return null; })
+                .finally(() => clearTimeout(timeoutId));
         }
-        usePythonBackend = false;
-        statusEl.style.background = 'rgba(244, 63, 94, 0.08)';
-        statusEl.style.borderColor = 'rgba(244, 63, 94, 0.2)';
-        statusEl.style.color = 'var(--accent-rose)';
-        statusEl.innerHTML = '<span class="dot" style="background: var(--accent-rose); animation: none;"></span>Backend: JS Fallback';
-        log('warn', 'Python backend aktif değil. Simülasyon tarayıcı üzerinde (JS Fallback) çalışıyor.');
+        return healthPromise;
+    }
+
+    // Eski sunucu (modes yok) her zaman pesimistik hesaplar: optimistik modda kullanılmaz.
+    let backendHasModes = false;
+    const usePython = () => usePythonBackend && (isPessimistic() || backendHasModes);
+
+    function renderBackendStatus() {
+        const statusEl = document.getElementById('backend-status');
+        if (usePython()) {
+            statusEl.style.background = 'rgba(16, 185, 129, 0.08)';
+            statusEl.style.borderColor = 'rgba(16, 185, 129, 0.2)';
+            statusEl.style.color = 'var(--accent-emerald)';
+            statusEl.innerHTML = '<span class="dot" style="background: var(--accent-emerald)"></span>Backend: Python (FastAPI)';
+        } else {
+            statusEl.style.background = 'rgba(244, 63, 94, 0.08)';
+            statusEl.style.borderColor = 'rgba(244, 63, 94, 0.2)';
+            statusEl.style.color = 'var(--accent-rose)';
+            statusEl.innerHTML = '<span class="dot" style="background: var(--accent-rose); animation: none;"></span>Backend: JS Fallback';
+        }
+    }
+
+    function warnOldBackend() {
+        if (usePythonBackend && !usePython()) {
+            log('warn', 'Python sunucusu eski (mod desteği yok). Optimistik modda tarayıcı motoru (JS Fallback) kullanılıyor; sunucuyu yeniden başlatın.');
+        }
+    }
+
+    async function checkBackendStatus() {
+        const data = await Promise.race([health(), new Promise((resolve) => setTimeout(() => resolve(null), 1000))]);
+        usePythonBackend = !!(data && data.status === 'ok' && data.backend === 'python');
+        backendHasModes = !!(data && Array.isArray(data.modes) && data.modes.includes('optimistic'));
+        renderBackendStatus();
+        if (!usePythonBackend) log('warn', 'Python backend aktif değil. Simülasyon tarayıcı üzerinde (JS Fallback) çalışıyor.');
+        else if (usePython()) log('info', 'Python backend tespit edildi. Fizik hesaplamaları Python üzerinde yürütülecek.');
+        else warnOldBackend();
     }
 
     // ── Logger ────────────────────────────────────────────────
@@ -228,7 +259,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // v2 modülleri (lens-designer.js, viz3d.js, duplex.js) için köprü
-    window.FSOApp = { log: (type, msg) => log(type, msg, false), BACKEND_URL, getParams: () => getParams() };
+    window.FSOApp = { log: (type, msg) => log(type, msg, false), BACKEND_URL, health, getParams: () => getParams() };
 
     function getLensAdjustedBeam(p) {
         return new LensSystem(p.lensType).applyToBeam({
@@ -409,17 +440,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
             // Try backend first, fallback to JS
             let results = null;
-            if (usePythonBackend) {
+            if (usePython()) {
+                const epoch = getModeEpoch();
                 try {
                     const res = await fetch(`${BACKEND_URL}/api/test-transmission`, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: modeHeaders(JSON_TYPE),
                         body: JSON.stringify(testParams)
                     });
                     const data = await res.json();
+                    if (epoch !== getModeEpoch()) return;
                     results = data.results;
                     log('info', `[Python Backend] ${data.summary.totalCombinations} kombinasyon test edildi`);
                 } catch (e) {
+                    if (epoch !== getModeEpoch()) return;
                     log('warn', `Backend test hatası: ${e.message}. JS Fallback kullanılıyor.`, false);
                 }
             }
@@ -480,6 +514,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // ── Update Link Budget Display ────────────────────────────
+    // Sistem payı yalnızca pesimistik modda vardır
+    function lossDetailText(lb) {
+        const base = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB + Sint: ${lb.scintPenalty_dB.toFixed(1)}dB`;
+        return isPessimistic() ? `${base} + Sistem: ${lb.systemLoss_dB.toFixed(1)}dB` : base;
+    }
+    function totalLossRows(lb) {
+        const total = lb.totalLoss_dB.toFixed(2);
+        if (!isPessimistic()) return [['Toplam Kayıp', total, 'dB', 'Abs + Geo + Scint']];
+        return [
+            ['Sistem payı (en kötü durum)', lb.systemLoss_dB.toFixed(2), 'dB', 'Lazer yaşlanması, optik, alıcı hassasiyeti'],
+            ['Toplam Kayıp', total, 'dB', 'Abs + Geo + Scint + Sistem'],
+        ];
+    }
+
     function updateLinkBudget(p, distance_m, avgCn2) {
         const { transmittance, ...linkParams } = getLinkBudgetParams(p);
         const lb = AtmosphericLoss.linkBudget({
@@ -506,7 +554,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Atmospheric Loss
         resultAtmLoss.textContent = `${lb.totalLoss_dB.toFixed(1)} dB`;
         resultAtmLoss.className = `result-value ${lb.totalLoss_dB < 30 ? 'amber' : 'rose'}`;
-        atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB + Sint: ${lb.scintPenalty_dB.toFixed(1)}dB + Sistem: ${lb.systemLoss_dB.toFixed(1)}dB`;
+        atmLossDetail.textContent = lossDetailText(lb);
 
         // Scintillation
         resultScint.textContent = lb.scintillation.sigma2_R.toExponential(2);
@@ -522,8 +570,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ['Atmosferik Kayıp', lb.absorption.loss_dB.toFixed(2), 'dB', `${p.weather} – α=${lb.absorption.alpha_dB_km.toFixed(2)} dB/km`],
             ['Geometrik Kayıp', lb.geometric.loss_dB.toFixed(2), 'dB', `Beam Ø at recv: ${lb.geometric.beamDiamAtReceiver.toFixed(2)}m`],
             ['Scintilasyon Penalty', lb.scintPenalty_dB.toFixed(2), 'dB', `σ²ᵣ=${lb.scintillation.sigma2_R.toExponential(2)} (${lb.scintillation.regime})`],
-            ['Sistem payı (en kötü durum)', lb.systemLoss_dB.toFixed(2), 'dB', 'Lazer yaşlanması, optik, alıcı hassasiyeti'],
-            ['Toplam Kayıp', lb.totalLoss_dB.toFixed(2), 'dB', 'Abs + Geo + Scint + Sistem'],
+            ...totalLossRows(lb),
             ['Alıcı Güç (Pᵣₓ)', lb.P_rx_dBm.toFixed(2), 'dBm', `${lb.P_rx_W.toExponential(2)} W`],
             ['Alıcı Hassasiyeti', '-40.00', 'dBm', 'APD/PIN diode'],
             ['Link Marjı', lb.linkMargin_dB.toFixed(2), 'dB', lb.linkViable ? '✓ Yeterli' : '✗ Yetersiz'],
@@ -542,20 +589,24 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // ── Run Simulation ────────────────────────────────────────
+    let simHasRun = false;
     async function runSimulation() {
+        simHasRun = true;
+        const epoch = getModeEpoch();
         const { sourcePos, targetPos, recvR, params: p } = initSystem();
         
-        if (usePythonBackend) {
+        if (usePython()) {
             log('info', '─── Python Backend ile Simülasyon Çalıştırılıyor ───');
             const t0 = performance.now();
             try {
                 const res = await fetch(`${BACKEND_URL}/api/simulate`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: modeHeaders(JSON_TYPE),
                     body: JSON.stringify(p)
                 });
                 if (!res.ok) throw new Error(await res.text());
                 const data = await res.json();
+                if (epoch !== getModeEpoch()) return;
                 const elapsed = (performance.now() - t0).toFixed(2);
                 
                 // Reconstruct response data into local states
@@ -610,7 +661,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 resultAtmLoss.textContent = `${lb.totalLoss_dB.toFixed(1)} dB`;
                 resultAtmLoss.className = `result-value ${lb.totalLoss_dB < 30 ? 'amber' : 'rose'}`;
-                atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB + Sint: ${lb.scintPenalty_dB.toFixed(1)}dB + Sistem: ${lb.systemLoss_dB.toFixed(1)}dB`;
+                atmLossDetail.textContent = lossDetailText(lb);
 
                 resultScint.textContent = lb.scintillation.sigma2_R.toExponential(2);
                 resultScint.className = `result-value ${lb.scintillation.regime === 'weak' ? 'emerald' : lb.scintillation.regime === 'moderate' ? 'amber' : 'rose'}`;
@@ -625,8 +676,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     ['Atmosferik Kayıp', lb.absorption.loss_dB.toFixed(2), 'dB', `${p.weather} – α=${lb.absorption.alpha_dB_km.toFixed(2)} dB/km`],
                     ['Geometrik Kayıp', lb.geometric.loss_dB.toFixed(2), 'dB', `Beam Ø at recv: ${lb.geometric.beamDiamAtReceiver.toFixed(2)}m`],
                     ['Scintilasyon Penalty', lb.scintPenalty_dB.toFixed(2), 'dB', `σ²ᵣ=${lb.scintillation.sigma2_R.toExponential(2)} (${lb.scintillation.regime})`],
-                    ['Sistem payı (en kötü durum)', lb.systemLoss_dB.toFixed(2), 'dB', 'Lazer yaşlanması, optik, alıcı hassasiyeti'],
-                    ['Toplam Kayıp', lb.totalLoss_dB.toFixed(2), 'dB', 'Abs + Geo + Scint + Sistem'],
+                    ...totalLossRows(lb),
                     ['Alıcı Güç (Pᵣₓ)', lb.P_rx_dBm.toFixed(2), 'dBm', `${lb.P_rx_W.toExponential(2)} W`],
                     ['Alıcı Hassasiyeti', '-40.00', 'dBm', 'APD/PIN diode'],
                     ['Link Marjı', lb.linkMargin_dB.toFixed(2), 'dB', lb.linkViable ? '✓ Yeterli' : '✗ Yetersiz'],
@@ -642,6 +692,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 startAnimation(sourcePos, targetPos, recvR);
                 return;
             } catch (err) {
+                if (epoch !== getModeEpoch()) return;
                 log('error', `Python API Simülasyonu başarısız: ${err.message}. JS fallback motoru devralıyor.`, false);
             }
         }
@@ -680,14 +731,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Formula Tests ─────────────────────────────────────────
     async function runFormulaTests() {
-        if (usePythonBackend) {
+        if (usePython()) {
             log('test', '═══════════════════════════════════════════');
             log('test', '  VEKTÖREL SNELL YASASI – PYTHON BİRİM TESTLERİ');
             log('test', '═══════════════════════════════════════════');
+            const epoch = getModeEpoch();
             try {
-                const res = await fetch(`${BACKEND_URL}/api/test`, { method: 'POST' });
+                const res = await fetch(`${BACKEND_URL}/api/test`, { method: 'POST', headers: modeHeaders() });
                 if (!res.ok) throw new Error(await res.text());
                 const data = await res.json();
+                if (epoch !== getModeEpoch()) return runFormulaTests(); // mod değişti: yeni modda yinele
                 const passedCount = data.results.filter(test => test.pass).length;
                 const totalCount = data.results.length;
                 
@@ -705,6 +758,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 resultSnell.textContent = `${passedCount}/${totalCount} PYTHON OK`;
                 return data.allPassed;
             } catch (e) {
+                if (epoch !== getModeEpoch()) return runFormulaTests();
                 log('error', `Python testleri çalıştırılamadı: ${e.message}. JS testleri çalıştırılıyor.`, false);
             }
         }
@@ -813,7 +867,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // Test 8: Beer-Lambert absorption (6 km clear)
         {
             const loss = AtmosphericLoss.absorptionLoss(6000, 'clear', 1550);
-            const expectedLoss_dB = 0.4416 * 6; // en kötü açık hava (Kim, V = 10 km, 1550 nm)
+            // pesimistik: en kötü açık hava (Kim, V = 10 km, 1550 nm); optimistik: 0.2 dB/km
+            const expectedLoss_dB = (isPessimistic() ? 0.4416 : 0.2) * 6;
             const pass = Math.abs(loss.loss_dB - expectedLoss_dB) < 0.01;
             log(pass ? 'success' : 'error', `T8 – Beer-Lambert 6km clear: ${pass ? 'GEÇTİ ✓' : 'BAŞARISIZ ✗'} → ${loss.loss_dB.toFixed(2)} dB (beklenen ~${expectedLoss_dB.toFixed(1)} dB)`);
             if (!pass) allPassed = false;
@@ -935,6 +990,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Send Data ─────────────────────────────────────────────
     async function sendData() {
+        const epoch = getModeEpoch();
         const { sourcePos, targetPos, recvR, params: p } = initSystem();
         const pattern = dataPatternSelect.value;
         const numBits = parseInt(dataBitsSlider.value);
@@ -947,17 +1003,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
         log('info', `${distLabel()} veri gönderimi: <span class="highlight">${data.length} bit</span>, desen: <span class="highlight">${pattern}</span>`);
 
-        if (usePythonBackend) {
+        if (usePython()) {
             log('info', `[Python] Veri paketi gönderiliyor...`);
             const t0 = performance.now();
             try {
                 const res = await fetch(`${BACKEND_URL}/api/send-data`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: modeHeaders(JSON_TYPE),
                     body: JSON.stringify({ simParams: p, pattern, numBits, useArq: true, segmentBytes, maxRetries })
                 });
                 if (!res.ok) throw new Error(await res.text());
                 const result = await res.json();
+                if (epoch !== getModeEpoch()) return;
                 const elapsed = (performance.now() - t0).toFixed(2);
 
                 log('info', `[Python] Gönderim: <span class="highlight">${elapsed}ms</span>`);
@@ -1032,7 +1089,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                     resultAtmLoss.textContent = `${lb.totalLoss_dB.toFixed(1)} dB`;
                     resultAtmLoss.className = `result-value ${lb.totalLoss_dB < 30 ? 'amber' : 'rose'}`;
-                    atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB + Sint: ${lb.scintPenalty_dB.toFixed(1)}dB + Sistem: ${lb.systemLoss_dB.toFixed(1)}dB`;
+                    atmLossDetail.textContent = lossDetailText(lb);
 
                     resultScint.textContent = lb.scintillation.sigma2_R.toExponential(2);
                     resultScint.className = `result-value ${lb.scintillation.regime === 'weak' ? 'emerald' : lb.scintillation.regime === 'moderate' ? 'amber' : 'rose'}`;
@@ -1043,6 +1100,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 return;
             } catch (err) {
+                if (epoch !== getModeEpoch()) return;
                 log('error', `Python Veri Gönderimi hatası: ${err.message}. JS Fallback kullanılıyor.`, false);
             }
         }
@@ -1167,18 +1225,21 @@ document.addEventListener('DOMContentLoaded', () => {
     btnComsolJava.addEventListener('click', async () => {
         if (!atmosphere) { log('warn', 'Önce simülasyon çalıştırın!'); return; }
         const p = getParams();
-        if (usePythonBackend) {
+        if (usePython()) {
+            const epoch = getModeEpoch();
             try {
                 const res = await fetch(`${BACKEND_URL}/api/export/comsol-java`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: modeHeaders(JSON_TYPE),
                     body: JSON.stringify(p)
                 });
                 const data = await res.json();
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 COMSOLBridge.download(data.content, data.filename, data.mimeType);
                 log('success', `✓ [Python] COMSOL Java model script indirildi: ${data.filename}`);
                 return;
             } catch (e) {
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 log('error', `Backend COMSOL export hatası: ${e.message}. Yerel sürüm kullanılıyor.`);
             }
         }
@@ -1195,18 +1256,21 @@ document.addEventListener('DOMContentLoaded', () => {
     btnComsolMatlab.addEventListener('click', async () => {
         if (!atmosphere) { log('warn', 'Önce simülasyon çalıştırın!'); return; }
         const p = getParams();
-        if (usePythonBackend) {
+        if (usePython()) {
+            const epoch = getModeEpoch();
             try {
                 const res = await fetch(`${BACKEND_URL}/api/export/comsol-matlab`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: modeHeaders(JSON_TYPE),
                     body: JSON.stringify(p)
                 });
                 const data = await res.json();
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 COMSOLBridge.download(data.content, data.filename, data.mimeType);
                 log('success', `✓ [Python] MATLAB LiveLink script indirildi: ${data.filename}`);
                 return;
             } catch (e) {
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 log('error', `Backend COMSOL export hatası: ${e.message}. Yerel sürüm kullanılıyor.`);
             }
         }
@@ -1221,18 +1285,21 @@ document.addEventListener('DOMContentLoaded', () => {
     btnComsolCsv.addEventListener('click', async () => {
         if (!atmosphere) { log('warn', 'Önce simülasyon çalıştırın!'); return; }
         const p = getParams();
-        if (usePythonBackend) {
+        if (usePython()) {
+            const epoch = getModeEpoch();
             try {
                 const res = await fetch(`${BACKEND_URL}/api/export/csv-grid`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: modeHeaders(JSON_TYPE),
                     body: JSON.stringify(p)
                 });
                 const data = await res.json();
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 COMSOLBridge.download(data.content, data.filename, data.mimeType);
                 log('success', `✓ [Python] Atmosfer grid CSV indirildi: ${data.filename}`);
                 return;
             } catch (e) {
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 log('error', `Backend COMSOL export hatası: ${e.message}. Yerel sürüm kullanılıyor.`);
             }
         }
@@ -1244,18 +1311,21 @@ document.addEventListener('DOMContentLoaded', () => {
     btnComsolRaypath.addEventListener('click', async () => {
         if (!currentTrace) { log('warn', 'Önce simülasyon çalıştırın!'); return; }
         const p = getParams();
-        if (usePythonBackend) {
+        if (usePython()) {
+            const epoch = getModeEpoch();
             try {
                 const res = await fetch(`${BACKEND_URL}/api/export/csv-raypath`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: modeHeaders(JSON_TYPE),
                     body: JSON.stringify(p)
                 });
                 const data = await res.json();
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 COMSOLBridge.download(data.content, data.filename, data.mimeType);
                 log('success', `✓ [Python] Ray path CSV indirildi: ${data.filename}`);
                 return;
             } catch (e) {
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 log('error', `Backend COMSOL export hatası: ${e.message}. Yerel sürüm kullanılıyor.`);
             }
         }
@@ -1267,18 +1337,21 @@ document.addEventListener('DOMContentLoaded', () => {
     btnComsolParams.addEventListener('click', async () => {
         if (!atmosphere) { log('warn', 'Önce simülasyon çalıştırın!'); return; }
         const p = getParams();
-        if (usePythonBackend) {
+        if (usePython()) {
+            const epoch = getModeEpoch();
             try {
                 const res = await fetch(`${BACKEND_URL}/api/export/comsol-params`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: modeHeaders(JSON_TYPE),
                     body: JSON.stringify(p)
                 });
                 const data = await res.json();
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 COMSOLBridge.download(data.content, data.filename, data.mimeType);
                 log('success', `✓ [Python] COMSOL parametreler dosyası indirildi: ${data.filename}`);
                 return;
             } catch (e) {
+                if (epoch !== getModeEpoch()) { log('info', 'Mod değişti: dışa aktarım iptal edildi.'); return; }
                 log('error', `Backend COMSOL export hatası: ${e.message}. Yerel sürüm kullanılıyor.`);
             }
         }
@@ -1308,6 +1381,64 @@ document.addEventListener('DOMContentLoaded', () => {
         log('info', `─── ${distLabel()} Veri İletim Testi ───`);
         sendData();
     });
+
+    // ── Hesap modu (Optimistik / Pesimistik) ──────────────────
+    const modeButtons = document.querySelectorAll('.mode-switch button');
+    // gönderim ve kapsamlı test panellerinin açılıştaki hali
+    const testStatusEl = document.getElementById('comprehensive-test-status');
+    const initial = {
+        sent: sentBitsEl.innerHTML, recv: recvBitsEl.innerHTML,
+        testStatus: testStatusEl.innerHTML, testButton: btnComprehensiveTest.innerHTML,
+    };
+
+    function applyModeUI() {
+        const opt = !isPessimistic();
+        document.documentElement.dataset.mode = getMode();
+        modeButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === getMode())));
+        // seçenek yazıları: HTML'deki metin pesimistik, data-opt optimistik karşılığı
+        document.querySelectorAll('option[data-opt]').forEach((o) => {
+            if (!o.dataset.pes) o.dataset.pes = o.textContent;
+            o.textContent = opt ? o.dataset.opt : o.dataset.pes;
+        });
+    }
+
+    // Eski moda ait sonuçları siler
+    function clearModeResults() {
+        [resultLinkMargin, resultRxPower, resultAtmLoss, resultScint, resultBER,
+            linkMarginDetail, rxPowerDetail, atmLossDetail, scintDetail].forEach((el) => { el.textContent = '—'; });
+        resultLinkMargin.closest('.result-card').className = 'result-card';
+        linkBudgetBody.innerHTML = '';
+
+        e2eToken++; // süren tekrar animasyonunu durdurur
+        document.getElementById('e2e-panel').hidden = true;
+        sentBitsEl.innerHTML = initial.sent;
+        recvBitsEl.innerHTML = initial.recv;
+        berDetail.textContent = 'Veri gönderilmedi';
+        progressFill.style.width = '0%';
+
+        document.getElementById('test-summary-cards').style.display = 'none';
+        document.getElementById('transmission-test-table').style.display = 'none';
+        document.getElementById('transmission-test-body').innerHTML = '';
+        testStatusEl.innerHTML = initial.testStatus;
+        btnComprehensiveTest.innerHTML = initial.testButton;
+        btnComprehensiveTest.disabled = false;
+    }
+
+    function switchMode(mode) {
+        if (!setMode(mode)) return;
+        try { localStorage.setItem(MODE_KEY, mode); } catch (e) { /* depolama kapalı */ }
+        log('info', `Hesap modu: ${MODE_NAMES[mode]}`);
+        applyModeUI();
+        renderBackendStatus();
+        warnOldBackend();
+        clearModeResults();
+        bus.dispatchEvent(new CustomEvent('mode-changed', { detail: mode }));
+        if (simHasRun) runSimulation(); // ızgara (Cn²) yeni modla yeniden kurulur
+    }
+
+    modeButtons.forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
+    applyModeUI();
+    setTimeout(applyModeUI, 0); // diğer dosyaların panelleri kurulduktan sonra
 
     // ── Boot ──────────────────────────────────────────────────
     log('info', `FSO Fizik Motoru v2.0 – ${distLabel()} + COMSOL Entegrasyonu`);

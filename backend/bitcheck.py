@@ -235,14 +235,16 @@ def apply_channel(bits: Sequence[int], ber: float, seed: int = 0) -> List[int]:
 
 def link_power_dBm(preset: str, distance_m: float, tx_power_dBm: float = 10.0,
                    wavelength: float = 1550e-9, rx_radius: float = 0.025,
-                   atmos_dB_per_km: float = wc.CLEAR_ALPHA_DB_KM,
+                   atmos_dB_per_km: Optional[float] = None,
                    fixed_loss_dB: float = 3.0) -> Dict[str, float]:
     """Mean received power [dBm] = Tx power - geometric/optics loss (optics.lens_link_budget,
-    M^2 = 1.2) - atmospheric loss (dB/km * km) - fixed implementation loss
+    M^2 of the mode) - atmospheric loss (dB/km * km) - fixed implementation loss
     - worst-case system + residual pointing loss.  No scintillation fade here."""
     from backend.optics import lens_link_budget
     if distance_m < 0:
         raise ValueError("distance_m must be >= 0")
+    if atmos_dB_per_km is None:
+        atmos_dB_per_km = wc.CLEAR_ALPHA_DB_KM
     lb = lens_link_budget(preset, distance_m, wavelength=wavelength, rx_radius=rx_radius, m2=wc.M2)
     atmos = atmos_dB_per_km * distance_m / 1000.0
     system = wc.SYSTEM_LOSS_DB + wc.POINTING_LOSS_DB
@@ -253,7 +255,10 @@ def link_power_dBm(preset: str, distance_m: float, tx_power_dBm: float = 10.0,
 
 
 def scint_fade_dB(distance_m: float, wavelength: float = 1550e-9, cn2: float = 1e-15) -> float:
-    """99.9 % scintillation fade [dB] for plane-wave Rytov variance with cn2 x CN2_FACTOR."""
+    """99.9 % scintillation fade [dB] for plane-wave Rytov variance with cn2 x CN2_FACTOR.
+    0 in optimistic mode, where the link check does not subtract a fade."""
+    if not wc.is_pessimistic():
+        return 0.0
     k = 2.0 * math.pi / wavelength
     s2 = 1.23 * cn2 * wc.CN2_FACTOR * k ** (7.0 / 6.0) * distance_m ** (11.0 / 6.0)
     return wc.fade_margin_dB(scintillation_index_from_rytov(s2))
@@ -273,7 +278,7 @@ def link_ber(preset: str, distance_m: float, noise_rms_dBm: float = -30.0, cn2: 
 def run_link_check(payload: Union[bytes, str], distance_m: float, preset: str = "none",
                    seed: int = 0, tx_power_dBm: float = 10.0, noise_rms_dBm: float = -30.0,
                    wavelength: float = 1550e-9, rx_radius: float = 0.025,
-                   atmos_dB_per_km: float = wc.CLEAR_ALPHA_DB_KM, fixed_loss_dB: float = 3.0,
+                   atmos_dB_per_km: Optional[float] = None, fixed_loss_dB: float = 3.0,
                    sensitivity_dBm: Optional[float] = None, cn2: float = 1e-15) -> Dict[str, object]:
     """Frame `payload`, send it through the modelled channel, verify.
 

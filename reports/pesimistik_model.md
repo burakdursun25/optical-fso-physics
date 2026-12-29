@@ -1,7 +1,9 @@
 # Pesimistik (en kötü durum) hesap modeli
 
-Bu dalda (`pesimistik`) bağlantı hesapları **seçilen koşulun en kötü ucuna** göre yapılır. İyimser/nominal hali
-`optimistic` dalındadır.
+Uygulamada iki mod vardır ve üst başlıktaki düğmeyle geçilir: iyimser (nominal) ve pesimistik (varsayılan). Bu belge
+pesimistik modu anlatır: bağlantı hesapları **seçilen koşulun en kötü ucuna** göre yapılır. API'de mod
+`X-FSO-Mode: optimistic | pessimistic` başlığıyla seçilir (yoksa `pessimistic`, geçersizse 422). İyimser mod
+`optimistic` dalının hesabını aynen verir; tek istisna `/api/send-data`: sintilasyon sönümü iki modda da bir kez sayılır.
 
 **İlke:** Kullanıcının seçtiği koşul (hava, mesafe, güç, hız…) değiştirilmez; "Açık hava" seçilince fırtına
 hesaplanmaz. Bunun yerine o koşulun sınıf içindeki en kötü değeri ve donanım toleranslarının en kötü ucu aynı anda

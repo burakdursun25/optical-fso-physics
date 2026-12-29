@@ -7,9 +7,22 @@ All responses are deterministic for a given request (every random draw is seeded
 Every response stays below ~2 MB at maximum parameters (tested). Floats are rounded to 6 significant digits
 (coordinates of centerline/rings to 10) to keep payloads small.
 
-**Branch `pesimistik`:** every link calculation is a worst-case one (weather class extremes, Cn2 x 10, 99.9 % fade,
+### Model mode: header `X-FSO-Mode`
+
+`X-FSO-Mode: optimistic | pessimistic`, per request, on every endpoint. Missing header = `pessimistic`; any other
+value -> HTTP 422 `{"detail": ...}`. It is in the CORS `allow_headers`. `GET /api/health` lists
+`"modes": ["optimistic","pessimistic"]`. Both modes return the same fields; the worst-case-only ones are present in
+optimistic mode as 0 (`systemLoss_dB`, `system_loss_dB`, `fade_margin_dB`; `usable_time_s` equals
+`contact_time_s`). Request defaults follow the mode (`m2` 1.0 / 1.2, `atmosDbPerKm` 0.2 / 0.4416);
+`acquisitionS` is ignored in optimistic mode.
+
+`optimistic` reproduces branch `optimistic` (nominal weather, Cn2 x 1, 95 % fade, no system loss or residual
+pointing). One exception: `/api/send-data` counts the scintillation fade once in both modes (that branch counted
+it twice).
+
+**Mode `pessimistic`:** every link calculation is a worst-case one (weather class extremes, Cn2 x 10, 99.9 % fade,
 6 dB system loss, residual pointing, 1.2x divergence). Constants and formulas: [pesimistik_model.md](pesimistik_model.md)
-(`backend/worstcase.py`). The nominal version is on branch `optimistic`. Summary of what changes in the API:
+(`backend/worstcase.py`). Summary of how it differs from `optimistic`:
 
 | endpoint | change |
 |---|---|

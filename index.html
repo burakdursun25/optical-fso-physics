@@ -20,9 +20,11 @@
             </div>
         </div>
         <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-            <div class="header-status" style="background: rgba(245,158,11,0.1); border-color: rgba(245,158,11,0.35); color: var(--accent-amber);"
-                title="Seçilen koşulun en kötü ucu: sınıf içi en kötü zayıflama, Cn² × 10, %99,9 sönüm payı, 6 dB sistem payı, kalan nişan hatası ve 1,2 kat diverjans toleransı. Ayrıntı: reports/pesimistik_model.md">
-                Pesimistik hesap (en kötü durum)
+            <div class="mode-switch" role="group" aria-label="Hesap modu">
+                <button type="button" data-mode="optimistic" aria-pressed="false"
+                    title="Nominal koşullarla hesaplar: tipik zayıflama, %95 sönüm payı, ek güvenlik payı yok.">Optimistik</button>
+                <button type="button" data-mode="pessimistic" aria-pressed="true"
+                    title="En kötü durumu hesaplar: Cn² × 10, %99,9 sönüm payı, 6 dB sistem payı, nişan ve diverjans toleransı.">Pesimistik</button>
             </div>
             <div class="header-status" id="backend-status" style="background: rgba(244,63,94,0.08); border-color: rgba(244,63,94,0.2); color: var(--accent-rose);">
                 <span class="dot" style="background: var(--accent-rose); animation: none;"></span>
@@ -123,11 +125,11 @@
                 <div class="control-group">
                     <div class="control-label">Hava Koşulu</div>
                     <select id="weather-condition">
-                        <option value="clear" selected>Açık (görüş 10 km)</option>
-                        <option value="haze">Puslu (görüş 2 km)</option>
-                        <option value="fog">Sisli (görüş 0,2 km)</option>
-                        <option value="rain">Yağmurlu (50 mm/sa)</option>
-                        <option value="snow">Karlı (5 mm/sa)</option>
+                        <option value="clear" selected data-opt="Açık (görüş &gt;10 km)">Açık (görüş 10 km)</option>
+                        <option value="haze" data-opt="Puslu (görüş ~4 km)">Puslu (görüş 2 km)</option>
+                        <option value="fog" data-opt="Sisli (görüş ~0,5 km)">Sisli (görüş 0,2 km)</option>
+                        <option value="rain" data-opt="Yağmurlu">Yağmurlu (50 mm/sa)</option>
+                        <option value="snow" data-opt="Karlı">Karlı (5 mm/sa)</option>
                         <option value="storm">⛈️ Fırtına (Yağmur+Sis+Kar+Rüzgar)</option>
                     </select>
                 </div>
@@ -139,7 +141,7 @@
                         <option value="moderate" selected>Orta (10⁻¹⁵ m⁻²/³)</option>
                         <option value="strong">Güçlü (10⁻¹³ m⁻²/³)</option>
                     </select>
-                    <div style="margin-top:4px; font-size:0.62rem; color: var(--text-tertiary)">Hesapta Cn² × 10 kullanılır (en kötü durum).</div>
+                    <div class="pes-only" style="margin-top:4px; font-size:0.62rem; color: var(--text-tertiary)">Hesapta Cn² × 10 kullanılır (en kötü durum).</div>
                 </div>
 
                 <div class="control-group">

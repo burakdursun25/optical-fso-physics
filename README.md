@@ -2,8 +2,14 @@
 
 ## İki dal
 
-- `optimistic`: nominal (iyimser) hesap modeli.
-- `pesimistik`: en kötü durum hesabı. Seçilen koşul değişmez; o koşulun en kötü ucu ve donanım toleransları birlikte uygulanır. Ayrıntı: [reports/pesimistik_model.md](reports/pesimistik_model.md).
+Dallarda ayrı duran iki model artık tek uygulamada; üst başlıktaki düğmeyle geçilir:
+
+- **Optimistik** (`optimistic`): nominal hesap modeli.
+- **Pesimistik** (`pessimistic`, varsayılan): en kötü durum hesabı. Seçilen koşul değişmez; o koşulun en kötü ucu ve donanım toleransları birlikte uygulanır. Ayrıntı: [reports/pesimistik_model.md](reports/pesimistik_model.md).
+
+API'de mod istek başına `X-FSO-Mode: optimistic | pessimistic` başlığıyla seçilir. Başlık yoksa `pessimistic`, başka bir değer HTTP 422.
+
+Bilinçli tek fark: `/api/send-data` iyimser modda `optimistic` dalından ayrılır. O dal sintilasyon sönümünü iki kez sayıyordu (bütçe payı + ARQ kanalı); burada her iki modda da bir kez sayılır.
 
 `reports/` altındaki daha eski PDF, PPTX ve MD raporları nominal modelle üretilmiştir.
 

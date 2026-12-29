@@ -132,7 +132,8 @@ class ArqChannel:
             return self.p_rx_dBm
         # worst case: every transmission is at least in the 99.9 % fade (never counted twice:
         # p_rx_dBm is the mean power)
-        z = min(z, -wc.FADE_Z)
+        if wc.is_pessimistic():
+            z = min(z, -wc.FADE_Z)
         var = math.log1p(self.sigma_I2)
         chi = -0.5 * var + math.sqrt(var) * z
         return self.p_rx_dBm + 10.0 * chi / math.log(10.0)
@@ -181,11 +182,13 @@ class FadingProcess:
 
 def channel_from_link(preset: str = "none", distance_m: float = 1000.0, tx_power_dBm: float = 10.0,
                       wavelength: float = 1550e-9, rx_radius: float = 0.025,
-                      atmos_dB_per_km: float = wc.CLEAR_ALPHA_DB_KM,
+                      atmos_dB_per_km: Optional[float] = None,
                       fixed_loss_dB: float = 3.0,
                       noise_rms_dBm: float = -30.0, cn2: float = 1e-15,
                       fading_rho: float = 0.0, extra_loss_dB: float = 0.0) -> ArqChannel:
     """Channel from the bitcheck link model + Rytov scintillation for `cn2` x CN2_FACTOR."""
+    if atmos_dB_per_km is None:
+        atmos_dB_per_km = wc.CLEAR_ALPHA_DB_KM
     lp = bitcheck.link_power_dBm(preset, distance_m, tx_power_dBm, wavelength, rx_radius,
                                  atmos_dB_per_km, fixed_loss_dB)
     k = 2.0 * math.pi / wavelength
