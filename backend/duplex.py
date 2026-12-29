@@ -20,7 +20,9 @@ Channel physics per direction (src -> dst), same atmosphere both ways:
          [- receive-lens transmittance] - alpha(weather, lambda) d - fixed - extra
   scintillation index from Rytov(Cn2, d, lambda) -> log-normal fading
   crosstalk (near-end) into dst's receiver, from dst's OWN transmitter:
-         P_xt = P_tx(dst) - near_end_coupling_dB - filter_isolation_dB(dst)
+         P_xt = P_tx(dst) - near_end_coupling_dB - filter_isolation_dB(dst) + CROSSTALK_DB
+  Worst case (reports/pesimistik_model.md): M^2 = 1.2, system + residual pointing loss,
+  Cn2 x CN2_FACTOR, and margin/viable include the 99.9 % fade margin (p_rx is the mean).
          SNR = P_rx^2 / (sigma_noise^2 + P_xt^2)
 Fading is independent per slot and per direction with cross-direction correlation
 `reciprocity_rho` (the same turbulent medium is traversed both ways).
@@ -35,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from backend import bitcheck, optics
+from backend import worstcase as wc
 from backend.arq import (MAX_RETRIES, ArqChannel, FadingProcess, SegRecord, assemble_result, flip_bits,
                          hamming, split_payload)
 from backend.engine import crc32
@@ -83,7 +86,7 @@ def link_budget(src: Terminal, dst: Terminal, distance_m: float, weather: str = 
                 cn2: float = 1e-15, fixed_loss_dB: float = 3.0, extra_loss_dB: float = 0.0,
                 atmos_loss_dB: Optional[float] = None, sigma_I2: Optional[float] = None) -> Dict:
     """Budget + ArqChannel for src -> dst.  atmos_loss_dB / sigma_I2 override the
-    weather/Cn2 models (e.g. with a 3D propagation result)."""
+    weather/Cn2 models (cn2 is nominal; CN2_FACTOR is applied here) (e.g. with a 3D propagation result)."""
     lam = src.wavelength_nm * 1e-9
     tx = optics.build_preset(src.tx_lens)
     rx = optics.build_preset(dst.rx_lens)
@@ -92,17 +95,19 @@ def link_budget(src: Terminal, dst: Terminal, distance_m: float, weather: str = 
     if rx.role == "transmit":
         raise ValueError(f"rx_lens '{dst.rx_lens}' is a transmit lens")
     rx_radius = rx.rx_aperture_radius if rx.role == "receive" else dst.rx_radius_m
-    lb = optics.lens_link_budget(tx, distance_m, wavelength=lam, rx_radius=rx_radius)
+    lb = optics.lens_link_budget(tx, distance_m, wavelength=lam, rx_radius=rx_radius, m2=wc.M2)
     optics_loss = lb["loss_with_dB"]
     if rx.role == "receive":
         optics_loss += -10.0 * math.log10(max(rx.system.transmittance, 1e-300))
     alpha = weather_alpha_dB_km(weather, lam)
     atmos = alpha * distance_m / 1000.0 if atmos_loss_dB is None else atmos_loss_dB
-    p_rx = src.tx_power_dBm - optics_loss - atmos - fixed_loss_dB - extra_loss_dB
+    system = wc.SYSTEM_LOSS_DB + wc.POINTING_LOSS_DB
+    p_rx = src.tx_power_dBm - optics_loss - atmos - fixed_loss_dB - extra_loss_dB - system
     if sigma_I2 is None:
         k = 2.0 * math.pi / lam
-        sigma_I2 = scintillation_index_from_rytov(1.23 * cn2 * k ** (7.0 / 6.0) * distance_m ** (11.0 / 6.0))
-    xt = dst.tx_power_dBm - dst.near_end_coupling_dB - dst.filter_isolation_dB
+        sigma_I2 = scintillation_index_from_rytov(1.23 * cn2 * wc.CN2_FACTOR * k ** (7.0 / 6.0) * distance_m ** (11.0 / 6.0))
+    xt = dst.tx_power_dBm - dst.near_end_coupling_dB - dst.filter_isolation_dB + wc.CROSSTALK_DB
+    fade = wc.fade_margin_dB(sigma_I2)
     ch = ArqChannel(p_rx_dBm=p_rx, noise_rms_dBm=dst.noise_rms_dBm, sigma_I2=sigma_I2,
                     interference_dBm=xt)
     clean = ArqChannel(p_rx_dBm=p_rx, noise_rms_dBm=dst.noise_rms_dBm)
@@ -112,11 +117,13 @@ def link_budget(src: Terminal, dst: Terminal, distance_m: float, weather: str = 
         "wavelength_nm": src.wavelength_nm, "p_tx_dBm": src.tx_power_dBm, "p_rx_dBm": p_rx,
         "optics_loss_dB": optics_loss, "atmos_loss_dB": atmos, "atmos_alpha_dB_km": alpha,
         "fixed_loss_dB": fixed_loss_dB, "extra_loss_dB": extra_loss_dB,
+        "system_loss_dB": system, "fade_margin_dB": fade,
         "crosstalk_dBm": xt, "sir_dB": p_rx - xt, "sigma_I2": sigma_I2,
         "nominal_sensitivity_dBm": dst.sensitivity_dBm,
         "noise_sensitivity_dBm": noise_sensitivity_dBm,
         "effective_sensitivity_dBm": effective_sensitivity_dBm,
-        "margin_dB": p_rx - effective_sensitivity_dBm, "viable": p_rx > effective_sensitivity_dBm,
+        "margin_dB": p_rx - fade - effective_sensitivity_dBm,
+        "viable": p_rx - fade > effective_sensitivity_dBm,
         "ber_no_crosstalk": clean.mean_ber(), "ber_mean_power": ch.mean_ber(),
         "ber_faded_mean": ch.faded_mean_ber(),
         "distance_m": distance_m,

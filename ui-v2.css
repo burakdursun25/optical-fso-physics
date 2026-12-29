@@ -10,9 +10,9 @@
 .v2-card h4 { margin: 0 0 8px; font-size: 0.78rem; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .v2-muted { color: var(--text-tertiary); font-size: 0.68rem; line-height: 1.6; }
 .v2-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
-.v2-row label { font-size: 0.68rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+.v2-row label { font-size: 0.68rem; color: var(--text-secondary); letter-spacing: 0.04em; }
 .v2-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.v2-field > label { font-size: 0.66rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; display: flex; justify-content: space-between; gap: 6px; }
+.v2-field > label { font-size: 0.66rem; color: var(--text-secondary); letter-spacing: 0.04em; display: flex; justify-content: space-between; gap: 6px; }
 .v2-input { width: 100%; padding: 7px 10px; border-radius: var(--radius-sm); background: var(--bg-input); border: 1px solid var(--border-color); color: var(--text-primary); font-family: 'Inter', sans-serif; font-size: 0.78rem; box-sizing: border-box; }
 .v2-input:focus { outline: none; border-color: var(--accent-blue); }
 .v2-check { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; color: var(--text-secondary); cursor: pointer; }

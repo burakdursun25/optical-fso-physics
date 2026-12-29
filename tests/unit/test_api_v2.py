@@ -107,7 +107,7 @@ def test_arq_rejects_invalid_input(bad):
 
 # ----------------------------------------------------------------- /api/duplex
 def test_duplex_contract():
-    r = client.post("/api/duplex", json={"distanceM": 2000, "seed": 1})
+    r = client.post("/api/duplex", json={"distanceM": 500, "seed": 1})
     assert r.status_code == 200
     b = r.json()
     assert set(b) >= {"directions", "timeline", "summary"}
@@ -124,7 +124,7 @@ def test_duplex_crosstalk_isolation_parameter_matters():
     def run(iso):
         t = {"filterIsolationDb": iso}
         return client.post("/api/duplex", json={"terminalA": t, "terminalB": {**t, "wavelengthNm": 1310},
-                                                "distanceM": 2000, "seed": 3}).json()
+                                                "distanceM": 500, "seed": 3}).json()
     assert run(5)["directions"]["A→B"]["ber"] > 100 * run(40)["directions"]["A→B"]["ber"]
 
 
@@ -162,21 +162,21 @@ LONG_ATM = {"gridX": 60, "gridY": 6, "gridZ": 6, "cellSize": 100, "weather": "cl
 
 
 def test_duplex_longer_propagation_is_rescaled_to_duplex_distance():
-    base = {"distanceM": 2000, "seed": 1}
+    base = {"distanceM": 500, "seed": 1}
     plain = client.post("/api/duplex", json=base).json()
     with3d = client.post("/api/duplex", json={**base, "propagation": prop_body(atmosphere=LONG_ATM)}).json()
     resc = with3d["propagation_rescale"]
-    assert resc["distance_used_m"] == 2000 and resc["propagation_length_m"] == 6000 and resc["rescaled"]
+    assert resc["distance_used_m"] == 500 and resc["propagation_length_m"] == 6000 and resc["rescaled"]
     for k in ("A→B", "B→A"):
         d3, d0 = with3d["directions"][k], plain["directions"][k]
-        assert d3["link_budget"]["distance_m"] == 2000
-        # BER level comes from the 2 km budget, not from the 6 km propagation (47.8 dB)
+        assert d3["link_budget"]["distance_m"] == 500
+        # BER level comes from the 500 m budget, not from the 6 km propagation (47.8 dB)
         assert d3["link_budget"]["atmos_loss_dB"] < 0.5 * with3d["propagation_summary"][k]["summary"]["total_atten_dB"] + 1
         assert abs(d3["link_budget"]["p_rx_dBm"] - d0["link_budget"]["p_rx_dBm"]) < 3.0
     assert with3d["summary"]["both_delivered"]
     # spatial regions are mapped onto the duplex length
     reg = with3d["directions"]["A→B"]["arq_result"]["retries_by_spatial_region"]
-    assert abs(reg[-1]["s_end"] - 2000) < 1e-6
+    assert abs(reg[-1]["s_end"] - 500) < 1e-6
 
 
 def test_duplex_reported_ber_matches_channel_used():

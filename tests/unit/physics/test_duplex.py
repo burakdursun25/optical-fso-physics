@@ -45,8 +45,8 @@ def test_haze_hits_shorter_wavelength_harder_in_the_engine_model():
 def test_lower_crosstalk_isolation_worsens_ber_and_costs_retransmissions():
     good_a, good_b = Terminal("A", 10, 1550, filter_isolation_dB=40), Terminal("B", 10, 1310, filter_isolation_dB=40)
     bad_a, bad_b = Terminal("A", 10, 1550, filter_isolation_dB=5), Terminal("B", 10, 1310, filter_isolation_dB=5)
-    good = run_duplex(good_a, good_b, "a" * 120, "b" * 120, distance_m=2000, seed=3, max_retries=20)
-    bad = run_duplex(bad_a, bad_b, "a" * 120, "b" * 120, distance_m=2000, seed=3, max_retries=20)
+    good = run_duplex(good_a, good_b, "a" * 120, "b" * 120, distance_m=500, seed=3, max_retries=20)
+    bad = run_duplex(bad_a, bad_b, "a" * 120, "b" * 120, distance_m=500, seed=3, max_retries=20)
     for k in (AB, BA):
         assert bad["directions"][k]["ber"] > 100 * good["directions"][k]["ber"]
         assert bad["directions"][k]["link_budget"]["sir_dB"] < good["directions"][k]["link_budget"]["sir_dB"]
@@ -71,7 +71,7 @@ def test_timeline_has_both_terminals_transmitting_in_every_slot_with_piggybacked
 
 
 def test_clean_link_delivers_both_payloads_exactly_and_reports_rates():
-    r = run_duplex(distance_m=2000, bitrate_bps=1e9, seed=0)
+    r = run_duplex(distance_m=500, bitrate_bps=1e9, seed=0)
     s, d = r["summary"], r["directions"]
     assert s["both_delivered"] and not s["timed_out"]
     assert d[AB]["arq_result"]["delivered_payload"] == "Terminal A -> B: merhaba FSO!"

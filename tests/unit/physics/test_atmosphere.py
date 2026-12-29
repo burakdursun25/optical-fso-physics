@@ -8,7 +8,8 @@ from backend.engine import AtmosphereGrid, AtmosphericLoss, RayTracer, Vec3
 def test_beer_lambert_clear_air_loss_at_six_kilometres():
     loss = AtmosphericLoss.absorptionLoss(6000.0, "clear", 1550.0)
 
-    assert loss["loss_dB"] == pytest.approx(1.2, abs=0.5)
+    # worst-case clear air: Kim, V = 10 km -> 4.3429*0.391*(550/1550)^1.3 = 0.4416 dB/km
+    assert loss["loss_dB"] == pytest.approx(6 * 0.4416, abs=0.01)
     assert 0.0 < loss["transmission"] < 1.0
 
 
@@ -78,11 +79,16 @@ def test_randomized_humidity_stays_in_physical_range():
 def test_kim_kruse_fog_and_haze_attenuation_in_db_per_km():
     fog = AtmosphericLoss.absorptionLoss(1000.0, "fog", 1550.0)
     haze = AtmosphericLoss.absorptionLoss(1000.0, "haze", 1550.0)
-    custom = AtmosphericLoss.absorptionLoss(1000.0, "fog", 1550.0, visibility_km=0.2)
+    custom = AtmosphericLoss.absorptionLoss(1000.0, "fog", 1550.0, visibility_km=0.1)
 
-    assert fog["alpha_dB_km"] == pytest.approx(33.96, abs=0.5)
-    assert haze["alpha_dB_km"] == pytest.approx(1.54, abs=0.2)
+    # class defaults are the worst visibility of the class (V = 0.2 km fog, 2 km haze)
+    assert fog["alpha_dB_km"] == pytest.approx(84.9, abs=0.05)
+    assert haze["alpha_dB_km"] == pytest.approx(4.28, abs=0.01)
     assert custom["alpha_dB_km"] > fog["alpha_dB_km"]
+    # an explicit visibility follows the unchanged Kim law
+    for weather, v, alpha in (("fog", 0.5, 33.96), ("haze", 4.0, 1.54)):
+        got = AtmosphericLoss.absorptionLoss(1000.0, weather, 1550.0, visibility_km=v)["alpha_dB_km"]
+        assert got == pytest.approx(alpha, abs=0.2)
 
 
 def test_edlen_humidity_correction_uses_pascal_units():

@@ -3,6 +3,7 @@ import math
 
 import pytest
 
+from backend.worstcase import fade_margin_dB
 from backend import arq
 from backend.arq import ArqChannel, run_arq
 from backend.engine import AtmosphereGrid
@@ -76,13 +77,19 @@ def test_lost_acks_cause_counted_spurious_retransmissions():
     assert sum(s["spurious_retransmissions"] for s in r["segments"]) == r["spurious_retransmissions"]
 
 
-def test_fading_gives_later_attempts_a_different_channel_state():
-    ch = ArqChannel(p_rx_dBm=-23.0, noise_rms_dBm=-30.0, sigma_I2=1.0, fading_rho=0.0)
+def test_every_attempt_is_in_the_design_fade_or_deeper():
+    # worst-case model: z is capped at -3.09, so no retry ever sees a better channel than the
+    # 99.9 % fade; only deeper fades differ.  Mean power = -23 dBm + that fade.
+    p_design = -23.0
+    ch = ArqChannel(p_rx_dBm=p_design + fade_margin_dB(1.0), noise_rms_dBm=-30.0, sigma_I2=1.0)
+    assert ch.faded_power_dBm(0.0) == pytest.approx(p_design)
+    assert ch.faded_power_dBm(3.0) == ch.faded_power_dBm(-3.09)
+    assert ch.ber_from_z(-4.0) > ch.ber_from_z(0.0) == ch.ber_from_z(-3.09)
     r = run_arq(TEXT, segment_bytes=8, max_retries=30, channel=ch, seed=3)
     assert r["delivered_ok"] and r["retransmissions"] > 0
-    multi = [s for s in r["segments"] if s["attempts"] > 1]
-    assert multi and any(len(set(s["ber_history"])) > 1 for s in multi)
-    assert multi[0]["crc_history"][-1] is True or not multi[0]["final_ok"]
+    best = float(f"{ch.ber_from_z(-3.09):.4g}")
+    bers = [b for s in r["segments"] for b in s["ber_history"]]
+    assert min(bers) == best and all(b >= best for b in bers)
 
 
 def test_stronger_link_needs_fewer_retransmissions():

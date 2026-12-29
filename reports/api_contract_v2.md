@@ -7,6 +7,24 @@ All responses are deterministic for a given request (every random draw is seeded
 Every response stays below ~2 MB at maximum parameters (tested). Floats are rounded to 6 significant digits
 (coordinates of centerline/rings to 10) to keep payloads small.
 
+**Branch `pesimistik`:** every link calculation is a worst-case one (weather class extremes, Cn2 x 10, 99.9 % fade,
+6 dB system loss, residual pointing, 1.2x divergence). Constants and formulas: [pesimistik_model.md](pesimistik_model.md)
+(`backend/worstcase.py`). The nominal version is on branch `optimistic`. Summary of what changes in the API:
+
+| endpoint | change |
+|---|---|
+| all | weather attenuation = worst value of the class (clear air 0.4416 dB/km at 1550 nm, wavelength dependent) |
+| `/api/simulate`, `/api/send-data`, `/api/test-transmission`, exports | grid Cn2 x 10; `linkBudget` adds key `systemLoss_dB` (6, included in `totalLoss_dB`); `scintPenalty_dB` is the 99.9 % fade; residual pointing and the worse of 1x / 1.2x divergence in `geometric` |
+| `/api/bitcheck` | M^2 = 1.2, new `link.system_loss_dB` (8.17 = 6 + 2.17) and `link.fade_margin_dB`; `link.p_rx_dBm` is the power **after** the fade |
+| `/api/arq` | default `atmosDbPerKm` 0.4416; `cn2` is multiplied by 10; M^2 = 1.2 and system + pointing loss; every transmission is in the 99.9 % fade or deeper |
+| `/api/duplex` | `cn2` x 10, M^2 = 1.2, crosstalk +3 dB, new `link_budget.system_loss_dB`, `link_budget.fade_margin_dB`; `margin_dB` / `viable` include the fade (`p_rx_dBm` is the mean power) |
+| `/api/propagation3d` | default `m2` 1.2; `power_frac` / `power_at_rx_dB` include system + pointing loss; new `summary.system_loss_dB` |
+| `/api/mobile-link` | 99.9 % jitter, latency x 1.2, new `acquisitionS` and `summary.usable_time_s` |
+
+`link margin > 0` means BER <= 1e-9 **in the design (99.9 %) fade**. Fading-averaged fields (`effective_ber`,
+duplex `ber` / `ber_faded_mean`, mobile `ber`) also contain the deeper 0.1 % tail and can exceed 1e-9 at a small
+positive margin.
+
 World coordinates: metres. `x` runs along the grid X axis (link direction), `y` horizontal, `z` = altitude.
 Grid extent = `(gridX, gridY, gridZ) * cellSize`. Default link: `(0, Y/2, Z/2)` to `(X, Y/2, Z/2)`.
 
@@ -33,7 +51,7 @@ and a "degradation cloud" showing where the light is most degraded.
 | `nRays` | int 3..24 | 16 | points per ring (marginal rays) |
 | `seed` | int >= 0 | 0 | only rotates the ring phase (the model itself is deterministic) |
 | `rxRadiusM` | float > 0, <= 10 | 0.05 | receiver aperture radius for `power_frac` |
-| `m2` | 1..10 | 1 | beam quality factor |
+| `m2` | 1..10 | 1.2 | beam quality factor |
 | `maxVoxels` | int 1..4000 | 2000 | cap of returned voxels (top-K by score) |
 | `anomalies` | list (max 8) of `{center:[x,y,z], size:[dx,dy,dz], cn2_factor>=0 (default 1), extra_alpha_dB_km 0..1000 (default 0), delta_T -100..100 (default 0)}` | `[]` | box-shaped disturbances: fog patch, turbulent pocket, warm/cold bubble (changes n). Applied to a private copy; the grid is untouched. Use these to demo the hotspot detector |
 | `distanceM` | float 100..20000 (m), optional | null | link length. When set, the backend rebuilds the grid itself: `gridY/gridZ` are kept (reduced only if 20 x-cells would not fit in 40 000 cells), `gridX = clamp(round(distanceM / atmosphere.cellSize), 20, min(600, 40000/(gridY*gridZ)))`, `cellSize = distanceM / gridX` (so bounds.x == distanceM exactly). All other `atmosphere` fields are used unchanged. Default endpoints then span 0..distanceM; explicit `source`/`target` are checked against the derived bounds. Out of range -> 422. Without `distanceM` the request behaves exactly as before. `meta.grid` echoes the grid actually used |
@@ -81,7 +99,8 @@ and a "degradation cloud" showing where the light is most degraded.
     "wander_m": 0.0119928, "deflection_m": 0.0381311,
     "power_at_rx_frac": 3.41e-05, "power_at_rx_dB": 44.67,     // loss, positive dB
     "sigma2_R": 0.0412805, "scint_index": 0.0412927,
-    "lens_transmission": 1.0, "weather_alpha_dB_km": 0.2,
+    "lens_transmission": 1.0, "weather_alpha_dB_km": 0.4416,
+    "system_loss_dB": 8.17,                 // 6 dB hardware + 2.17 dB residual pointing, inside power_frac
     "worst_segment": { "s_start": 1875.0, "s_end": 2175.0, "score": 0.6245 }   // worst 10 % window of the link
   },
   "bounds": { "x": 3000.0, "y": 600.0, "z": 600.0 },           // grid extent [m]: use for the scene box
@@ -113,7 +132,7 @@ CRC-based selective-repeat ARQ. Payload is cut into `segmentBytes` segments, eac
 causes a **spurious retransmission** (counted).
 
 Forward channel, one of (priority order): fixed `ber`; else `propagation` (channel derived from the 3D result:
-`P_rx = txPowerDbm - power_at_rx_dB - fixedLossDb`, scintillation from the result); else the analytic link model
+`P_rx = txPowerDbm - power_at_rx_dB - fixedLossDb` (system loss is already in `power_at_rx_dB`), scintillation from the result); else the analytic link model
 (`lensPreset, distanceM, wavelengthNm, rxRadiusM, atmosDbPerKm, cn2, ...`). Unless `ber` is fixed, every transmission
 sees log-normal fading (`sigma_I^2`) from a seeded AR(1) sequence (`fadingRho`), so retries can succeed.
 
@@ -127,7 +146,7 @@ sees log-normal fading (`sigma_I^2`) from a seeded AR(1) sequence (`fadingRho`),
 | `seed` | int >= 0 | 0 |
 | `ackBer` | 0..0.5 | 0 |
 | `ber` | 0..1 or null (fixed forward BER, disables link model + fading) | null |
-| `distanceM, lensPreset, txPowerDbm, wavelengthNm, rxRadiusM, atmosDbPerKm, fixedLossDb, extraLossDb, noiseRmsDbm, cn2, fadingRho` | bounded; link model | 1000 m, `none`, 10 dBm, 1550, 0.025, 0.2, 3, 0, -30, 1e-15, 0 |
+| `distanceM, lensPreset, txPowerDbm, wavelengthNm, rxRadiusM, atmosDbPerKm, fixedLossDb, extraLossDb, noiseRmsDbm, cn2, fadingRho` | bounded; link model | 1000 m, `none`, 10 dBm, 1550, 0.025, 0.4416, 3, 0, -30, 1e-15 (used x 10), 0 |
 | `spatialBins` | 2..20 | 10 |
 | `propagation` | `Propagation3DParams` or null | null (also enables `retries_by_spatial_region`, even with fixed `ber`) |
 
@@ -185,7 +204,7 @@ Full-duplex wavelength-division link A <-> B in discrete time slots. Both termin
 `fb` piggybacks the ACK/NACK for the frame received from the peer in the previous slot. A bad reverse frame loses its
 data *and* its feedback (time-out -> possible spurious retransmission). Same atmosphere both ways but wavelength-
 dependent attenuation/diffraction/scintillation, independent fading draws per direction (correlation `reciprocityRho`),
-and near-end crosstalk from the receiver's own transmitter: `P_xt = P_tx(dst) - nearEndCouplingDb - filterIsolationDb(dst)`,
+and near-end crosstalk from the receiver's own transmitter: `P_xt = P_tx(dst) - nearEndCouplingDb - filterIsolationDb(dst) + 3 dB`,
 `SNR = P_rx^2 / (sigma_noise^2 + P_xt^2)`.
 
 ### Request (`DuplexParams`)
@@ -216,9 +235,10 @@ and near-end crosstalk from the receiver's own transmitter: `P_xt = P_tx(dst) - 
       "link_budget": { "wavelength_nm": 1550.0, "p_tx_dBm": 10.0, "p_rx_dBm": -16.31,
                        "optics_loss_dB": 22.9, "atmos_loss_dB": 0.4, "atmos_alpha_dB_km": 0.2, "fixed_loss_dB": 3.0,
                        "extra_loss_dB": 0.0, "crosstalk_dBm": -60.0, "sir_dB": 43.7, "sigma_I2": 0.0707,
+                       "system_loss_dB": 8.17, "fade_margin_dB": 5.1,   // numbers in this block only show the shape
                        "margin_dB": 23.7, "viable": true,
                        "ber_no_crosstalk": 5.96e-32, "ber_mean_power": 5.96e-32 },
-      "ber": 5.96e-32,                          // mean-power BER including crosstalk
+      "ber": 5.96e-32,                          // fading-averaged BER (99.9 % fade or deeper), with crosstalk
       "arq_result": { "…": "same shape as /api/arq (no `rounds`), plus piggybacked_feedback:true, frames_sent" },
       "throughput_bps": 853333333.3,            // all frame bits sent / elapsed time
       "goodput_bps": 386666666.7                // CRC-valid payload bits / elapsed time
@@ -273,8 +293,9 @@ Request additions to `SendDataParams` (old fields `simParams`, `pattern`, `numBi
 Flow: the whole message (round 0 = every segment) is sent over the **actual link distance** `gridX * cellSize`
 (`distance_used_m`, not a fixed 6 km). Only after it has arrived does the receiver check each segment's CRC-32 and the
 whole-message CRC-32, request the failed segments again, and re-insert the corrected ones at their position in the
-receive buffer; this repeats until everything verifies or `maxRetries` is spent. Channel: received power and Rytov
-scintillation from the engine link budget at that distance, noise floor chosen so BER = 1e-9 at `receiverSensitivity_dBm`;
+receive buffer; this repeats until everything verifies or `maxRetries` is spent. Channel: mean received power
+(`P_rx_dBm + scintPenalty_dB`; the channel applies the fade itself) and Rytov scintillation from the engine link budget
+at that distance, noise floor chosen so BER = 1e-9 at `receiverSensitivity_dBm`;
 a ray that misses the receiver (`link.beam_blocked`) gives BER 0.5. Message bits are padded with zero bits to a byte
 boundary (`pad_bits`); all bit arrays are cropped back to `numBits`.
 
@@ -353,11 +374,12 @@ Implementation: `backend/mobile.py` (pure functions, no FastAPI) + endpoint in `
 | `receiverDiamM` | > 0, <= 10 | 0.1 | |
 | `receiverSensitivityDbm` | -100..30 | -30 | power giving BER 1e-9 **at the chosen bit rate** |
 | `weather` | clear/haze/fog/rain/snow/storm | `clear` | |
-| `cn2` | 0..1e-10 | 1e-15 | constant along the path |
+| `cn2` | 0..1e-10 | 1e-15 | constant along the path (used x 10) |
 | `bitrateBps` | 1e3..1e12 | 1e9 | |
 | `segmentBytes` | 1..65535 | 1024 | ARQ segment payload (+7 bytes framing overhead) |
 | `payloadMB` | > 0, <= 1e9 | 100 | message size, 1 MB = 1e6 bytes |
 | `nSamples` | 21..1000 | 241 | uniform time samples |
+| `acquisitionS` | 0..3600 | 1 | acquisition time: no data during the first seconds of **every** contact window |
 
 422 when the smallest slant range is below 10 m. Non-finite numbers -> 422.
 
@@ -372,25 +394,30 @@ Point-ahead = 2*v_perp/c. Coherence time = sqrt(lambda*R)/v_perp (null if v_perp
 
 ### Tracking (angles computed from exact vectors, accurately for tiny angles: use atan2(|a x b|, a.b))
 - `none`: the beam keeps the direction `u(T/2)`; error = angle(u(t), u(T/2)).
+Here `tau = 1.2 * latencyMs` (worst case).
+
 - `reactive`: beam points along `u(t-tau)`; error = angle(u(t), u(t-tau)) + point-ahead.
 - `predictive`: beam points along normalize(u(t-tau) + tau*(1+rateErrorPct/100)*du/dt(t-tau)); point-ahead is compensated.
 
 The route formula is evaluated for t < 0 too (tracking was already running before the pass).
-Total error e = tracking error + bias (worst case: collinear).
+Total error `e = tracking error + biasUrad + 3.717 * jitterUrad` (99.9 % Rayleigh radius, all collinear);
+`total_error_rad` reports this value.
 
 ### Link and data
-`linkBudget` (existing, pointing error 0) gives the aligned budget. With W = beam radius at the receiver
-(`beamDiamAtReceiver/2`), d = R*tan(e), s = R*sigma_jitter, the jitter-averaged pointing loss is
+`linkBudget` (engine, `Cn2 = 10 * cn2`) is evaluated twice per sample: with `pointingErrorRad = 0` (aligned) and with
+`min(e, 1.5 rad)`. The engine adds the residual pointing error (0.5 x divergence half angle), takes the worse of
+1x / 1.2x divergence, 6 dB system loss and the 99.9 % scintillation fade.
 
-    loss_dB = 10 log10(1 + 4 s^2/W^2) + (10/ln 10) * 2 d^2/(W^2 + 4 s^2),   capped at 300 dB (also for e >= pi/2)
-
-- `p_rx_dBm` = aligned `P_rx_dBm` - loss; `link_margin_dB` = p_rx_dBm - sensitivity; `link_up` = margin > 0.
-  This P_rx contains the engine's 95 % scintillation penalty.
-- BER uses the *mean* power (`p_rx_dBm + scintPenalty_dB`) with log-normal fading through `ArqChannel`
+- `p_rx_dBm` = `P_rx_dBm(e)`, at most 300 dB below the aligned value; `pointing_loss_dB` = aligned - `p_rx_dBm`;
+  `link_margin_dB` = p_rx_dBm - sensitivity; `link_up` = margin > 0.
+- BER uses the *mean* power (`p_rx_dBm + scintPenalty_dB`) with log-normal fading (`z <= -3.09`) through `ArqChannel`
   (noise = sensitivity - 10 log10(12)), so scintillation is not counted twice.
 - Fading is constant during one frame: `frame_success` = E_z[(1-BER(z))^(8*(segmentBytes+7))] (Gauss-Hermite).
-- `goodput_bps` = bitrate * segmentBytes/(segmentBytes+7) * frame_success (ideal selective repeat).
-- `delivered_bytes` = cumulative trapezoid of goodput/8 (cumulative over t).
+- Data flows only while margin > 0 and from `window start + acquisitionS` to the window end; elsewhere
+  `goodput_bps` = 0. Otherwise `goodput_bps` = bitrate * segmentBytes/(segmentBytes+7) * frame_success.
+- `delivered_bytes` = cumulative integral of goodput/8 over exactly those intervals (window edges are integration
+  nodes, not rounded to samples). `summary.usable_time_s` = sum of `max(0, window - acquisitionS)`;
+  `contact_time_s` stays the full window.
 
 Sampling: the uniform grid is merged with points clustered geometrically around T/2, otherwise the
 millisecond window of `none` would be missed. Samples are therefore **not equally spaced in time**.
@@ -418,10 +445,11 @@ millisecond window of `none` would be missed. Samples are therefore **not equall
 Numbers above only illustrate the shape. `comparison` always lists `none`, `reactive`, `predictive` in that order,
 with all other parameters unchanged. `contact_time_s`/`contact_windows` interpolate the margin zero crossings
 linearly. `payload_completion_time_s` is null when not completed (interpolated otherwise).
-`max_tolerable_latency_s`: smallest over the samples of (largest `reactive` latency keeping margin >= 0, small-angle:
-(e_max - bias - point_ahead)/los_rate, floored at 0); null when some sample has no margin even with perfect tracking,
-or when the LOS rate is zero everywhere.
+`max_tolerable_latency_s`: the largest `latencyMs` (in seconds) the user may enter in `reactive` mode: smallest over
+the samples of `(e_max - bias - 3.717 jitter - point_ahead) / los_rate / 1.2`, floored at 0, where `e_max` is the largest
+pointing error (before the residual) that keeps margin >= 0 for both divergences; null when some sample has no margin
+even with perfect tracking, or when the LOS rate is zero everywhere.
 
 ### Not modelled
-Aero-optics around the body, acquisition/re-acquisition time, clouds, Cn2/extinction change with altitude, occlusion,
-curved Earth. Jitter enters as a mean power loss, not as extra BER fluctuation.
+Aero-optics around the body, clouds, Cn2/extinction change with altitude, occlusion,
+curved Earth. Jitter enters as a fixed 99.9 % pointing error, not as extra BER fluctuation.

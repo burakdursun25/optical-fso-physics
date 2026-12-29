@@ -4,6 +4,8 @@ from typing import Union
 
 import numpy as np
 
+from backend import worstcase as wc
+
 
 CRC32_POLY_REFLECTED = 0xEDB88320   # IEEE 802.3 / ISO-HDLC polynomial 0x04C11DB7, bit-reflected
 
@@ -116,12 +118,6 @@ ATM_CONSTANTS = {
     "C": 130.0,
     "D": 15998e-8,
     "E": 38.9,
-
-    # Beer-Lambert absorption (clear air at 1550nm)
-    "alpha_clear": 0.2e-3,
-    "alpha_haze": 4.0e-3,
-    "alpha_fog": 40.0e-3,
-    "alpha_rain": 6.0e-3,
 
     # Cn² typical values
     "Cn2_weak": 1e-17,
@@ -377,7 +373,7 @@ class AtmosphereGrid:
             )
             + Cn2Base * np.exp(-altitude / 100.0)
         )
-        self.Cn2[:] = cn2.ravel()
+        self.Cn2[:] = cn2.ravel() * wc.CN2_FACTOR        # worst case; applied only here
 
     def _clamped_index(self, ix, iy, iz):
         ix = max(0, min(self.gridX - 1, int(ix)))
@@ -453,36 +449,23 @@ def verifySnellLaw(n1, n2, cosTheta_i, cosTheta_t):
 class AtmosphericLoss:
     @staticmethod
     def absorptionLoss(distance_m, weather="clear", wavelengthNm=1550.0, visibility_km=None):
-        # Attenuation coefficient in dB/km
-        if weather == "clear":
-            alpha_dB_km = 0.2
-        elif weather == "rain":
-            alpha_dB_km = 6.0
+        # Attenuation coefficient in dB/km: the worst value inside the selected weather class
+        V = float(visibility_km) if (visibility_km is not None and visibility_km > 0) else None
+        if weather == "rain":
+            alpha_dB_km = wc.rain_alpha_dB_km(wc.RAIN_RATE_MM_H)
         elif weather == "snow":
-            alpha_dB_km = 20.0
+            alpha_dB_km = wc.snow_alpha_dB_km(wc.SNOW_RATE_MM_H, wavelengthNm)
         elif weather in ("haze", "fog"):
-            V = float(visibility_km) if (visibility_km is not None and visibility_km > 0) else (0.5 if weather == "fog" else 4.0)
-            if V > 50.0:
-                q = 1.6
-            elif V > 6.0:
-                q = 1.3
-            elif V > 1.0:
-                q = 0.16 * V + 0.34
-            elif V > 0.5:
-                q = V - 0.5
-            else:
-                q = 0.0
-            alpha_dB_km = (10.0 / math.log(10.0)) * (3.91 / V) * math.pow(550.0 / wavelengthNm, q)
+            default_V = wc.FOG_VISIBILITY_KM if weather == "fog" else wc.HAZE_VISIBILITY_KM
+            alpha_dB_km = wc.kim_alpha_dB_km(V or default_V, wavelengthNm)
         elif weather == "storm":
-            # Combined severe fog (V≈0.1km -> ~169.8 dB/km) + heavy rain + snow (~201.8 dB/km)
-            V = float(visibility_km) if (visibility_km is not None and visibility_km > 0) else 0.1
-            q = 0.0
-            fog_component = (10.0 / math.log(10.0)) * (3.91 / V) * math.pow(550.0 / wavelengthNm, q)
-            rain_component = 12.0
-            snow_component = 20.0
-            alpha_dB_km = fog_component + rain_component + snow_component
-        else:
-            alpha_dB_km = 0.2
+            # severe fog (no wavelength dependence, q = 0) + heavy rain + dry snow
+            alpha_dB_km = ((10.0 / math.log(10.0)) * (3.91 / (V or wc.STORM_VISIBILITY_KM))
+                           + wc.rain_alpha_dB_km(wc.STORM_RAIN_RATE_MM_H)
+                           + wc.snow_alpha_dB_km(wc.SNOW_RATE_MM_H, wavelengthNm))
+        else:                                   # clear (and unknown values)
+            alpha_dB_km = max(wc.NOMINAL_CLEAR_DB_KM,
+                              wc.kim_alpha_dB_km(V or wc.CLEAR_VISIBILITY_KM, wavelengthNm))
 
         alpha_Np_m = alpha_dB_km * math.log(10.0) / 10.0 / 1000.0
         transmission = math.exp(-alpha_Np_m * distance_m)
@@ -502,7 +485,8 @@ class AtmosphericLoss:
                       beamDiameterM=0.004, pointingErrorRad=0.0):
         beamDiamAtReceiver = beamDiameterM + 2.0 * beamDivergenceRad * distance_m
         ratio = receiverDiameterM / beamDiamAtReceiver
-        capturedFraction = min(1.0, ratio * ratio)
+        # worst of the top-hat area ratio and the Gaussian encircled power
+        capturedFraction = min(1.0, ratio * ratio, -math.expm1(-2.0 * ratio * ratio))
         pointingOffsetM = distance_m * math.tan(max(0.0, pointingErrorRad))
         beamRadiusM = beamDiamAtReceiver / 2.0
         pointingCoupling = math.exp(-2.0 * math.pow(pointingOffsetM / max(1e-12, beamRadiusM), 2.0))
@@ -541,6 +525,8 @@ class AtmosphericLoss:
 
     @staticmethod
     def linkBudget(params=None):
+        """Worst-case budget (reports/pesimistik_model.md).  `Cn2` is taken literally (callers
+        have already applied CN2_FACTOR); `pointingErrorRad` comes on top of the residual error."""
         if params is None:
             params = {}
 
@@ -552,17 +538,22 @@ class AtmosphericLoss:
         receiverDiamM = float(params.get("receiverDiamM", 0.1))
         beamDiamM = float(params.get("beamDiamM", 0.004))
         pointingErrorRad = float(params.get("pointingErrorRad", 0.0))
-        Cn2 = float(params.get("Cn2", 1e-15))
+        Cn2 = float(params.get("Cn2", 1e-15 * wc.CN2_FACTOR))
         receiverSensitivity_dBm = float(params.get("receiverSensitivity_dBm", -40.0))
 
         P_tx_dBm = 10.0 * math.log10(laserPower_W * 1000.0)
         absorption = AtmosphericLoss.absorptionLoss(distance_m, weather, wavelengthNm)
-        geometric = AtmosphericLoss.geometricLoss(
-            distance_m, beamDivRad, receiverDiamM, beamDiamM, pointingErrorRad
-        )
+        # nominal and widened beam, each with its residual pointing error: keep the larger loss
+        geometric = max(
+            (AtmosphericLoss.geometricLoss(
+                distance_m, beamDivRad * f, receiverDiamM, beamDiamM,
+                pointingErrorRad + wc.RESIDUAL_POINTING * beamDivRad * f)
+             for f in (1.0, wc.DIVERGENCE_FACTOR)),
+            key=lambda g: g["loss_dB"])
         scintillation = AtmosphericLoss.scintillationIndex(distance_m, Cn2, wavelengthNm * 1e-9)
 
-        s2 = max(0.0, scintillation["sigma2_R"])
+        # clamped at the peak so that stronger turbulence never helps (reported sigma2_R is not)
+        s2 = min(max(0.0, scintillation["sigma2_R"]), wc.RYTOV_PEAK)
         if s2 == 0.0:
             sigma_I2 = 0.0
         else:
@@ -571,10 +562,9 @@ class AtmosphericLoss:
                 0.49 * s2 / math.pow(1.0 + 1.11 * t_sc, 7.0 / 6.0)
                 + 0.51 * s2 / math.pow(1.0 + 0.69 * t_sc, 5.0 / 6.0)
             ) - 1.0
-        var_lnI = math.log1p(max(0.0, sigma_I2))
-        scintPenalty = (10.0 / math.log(10.0)) * (0.5 * var_lnI + 1.645 * math.sqrt(var_lnI))
+        scintPenalty = wc.fade_margin_dB(sigma_I2)
 
-        totalLoss_dB = absorption["loss_dB"] + geometric["loss_dB"] + scintPenalty
+        totalLoss_dB = absorption["loss_dB"] + geometric["loss_dB"] + scintPenalty + wc.SYSTEM_LOSS_DB
         P_rx_dBm = P_tx_dBm - totalLoss_dB
         linkMargin_dB = P_rx_dBm - receiverSensitivity_dBm
 
@@ -585,6 +575,7 @@ class AtmosphericLoss:
             "geometric": geometric,
             "scintillation": scintillation,
             "scintPenalty_dB": scintPenalty,
+            "systemLoss_dB": wc.SYSTEM_LOSS_DB,
             "totalLoss_dB": totalLoss_dB,
             "linkMargin_dB": linkMargin_dB,
             "linkViable": linkMargin_dB > 0,
@@ -801,7 +792,8 @@ class DataTransmissionSimulator:
             distance = self.sourcePos.sub(self.targetPos).length()
             self._cachedLinkBudget = AtmosphericLoss.linkBudget({
                 "distance_m": distance,
-                "Cn2": self._cachedTrace["avgCn2"] if self._cachedTrace["avgCn2"] > 0 else 1e-15
+                "Cn2": (self._cachedTrace["avgCn2"] if self._cachedTrace["avgCn2"] > 0
+                        else 1e-15 * wc.CN2_FACTOR)
             })
         return self._cachedTrace, self._cachedLinkBudget
 
@@ -1210,7 +1202,7 @@ class ComprehensiveTransmissionTest:
                     "beamDivRad": lensed_beam["divergenceRad"],
                     "receiverDiamM": lensed_beam["receiverDiamM"],
                     "beamDiamM": lensed_beam["beamDiamM"],
-                    "Cn2": trace["avgCn2"] if trace["avgCn2"] > 0 else 1e-15,
+                    "Cn2": trace["avgCn2"] if trace["avgCn2"] > 0 else 1e-15 * wc.CN2_FACTOR,
                     "receiverSensitivity_dBm": receiver_sensitivity_dBm
                 })
 

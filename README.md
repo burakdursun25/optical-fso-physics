@@ -1,5 +1,12 @@
 # Optical FSO Physics
 
+## İki dal
+
+- `optimistic`: nominal (iyimser) hesap modeli.
+- `pesimistik`: en kötü durum hesabı. Seçilen koşul değişmez; o koşulun en kötü ucu ve donanım toleransları birlikte uygulanır. Ayrıntı: [reports/pesimistik_model.md](reports/pesimistik_model.md).
+
+`reports/` altındaki daha eski PDF, PPTX ve MD raporları nominal modelle üretilmiştir.
+
 Free-space optical (FSO) haberleşme bağlantılarını fiziksel bir model üzerinden inceleyen bir simülasyon projesidir. Proje; atmosferik zayıflama, ışın izleme, kırılma, lens sistemi, pointing loss ve veri iletimi gibi parçaları tek bir çalışma akışında bir araya getirir.
 
 ## Neler var?

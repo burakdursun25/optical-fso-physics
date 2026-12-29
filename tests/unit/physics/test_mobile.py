@@ -21,10 +21,16 @@ def at(res, t):
     return min(res["samples"], key=lambda s: abs(s["t"] - t))
 
 
-def budget(distance, error=0.0):
+# the default request (10 mW) has no margin in the worst-case model; tests that need contact use 1 W
+P_LASER_MW = 1000.0
+RATE = 1e9 * 1024 / 1031                # payload bit rate of an error-free link
+
+
+def budget(distance, error=0.0, power_mw=10.0):
     return AtmosphericLoss.linkBudget({
-        "distance_m": distance, "laserPower_W": 0.01, "weather": "clear", "wavelengthNm": 1550.0,
-        "beamDivRad": 0.001, "beamDiamM": 0.004, "receiverDiamM": 0.1, "Cn2": 1e-15,
+        "distance_m": distance, "laserPower_W": power_mw / 1000.0, "weather": "clear",
+        "wavelengthNm": 1550.0, "beamDivRad": 0.001, "beamDiamM": 0.004, "receiverDiamM": 0.1,
+        "Cn2": 1e-14,                                                   # nominal 1e-15 x 10
         "pointingErrorRad": error, "receiverSensitivity_dBm": -30.0})
 
 
@@ -49,37 +55,53 @@ def test_doppler_sign_and_maximum():
 
 def test_reactive_error_is_omega_tau_and_predictive_is_much_smaller():
     reactive = at(run(), T / 2)["tracking_error_rad"]
-    assert reactive == pytest.approx(V / R0 * 0.005 + 2 * V / C, rel=1e-4)
+    assert reactive == pytest.approx(V / R0 * 0.005 * 1.2 + 2 * V / C, rel=1e-4)   # latency x 1.2
     predictive = at(run(trackingMode="predictive", rateErrorPct=0), T / 2)["tracking_error_rad"]
     assert predictive < reactive / 100
 
 
 def test_zero_jitter_loss_matches_engine_pointing_error():
-    res = run(jitterUrad=0, biasUrad=200, latencyMs=8)
+    res = run(jitterUrad=0, biasUrad=200, latencyMs=8, laserPowerMw=P_LASER_MW)
     for s in res["samples"][::37]:
         assert s["total_error_rad"] == pytest.approx(s["tracking_error_rad"] + 2e-4)
         assert s["p_rx_dBm"] == pytest.approx(
-            budget(s["range_m"], s["total_error_rad"])["P_rx_dBm"], abs=1e-9)
+            budget(s["range_m"], s["total_error_rad"], P_LASER_MW)["P_rx_dBm"], abs=1e-9)
 
 
-@pytest.mark.parametrize("error,jitter", [(0.0, 3e-4), (8e-4, 3e-4), (1.5e-3, 5e-4)])
-def test_jitter_average_matches_monte_carlo(error, jitter):
-    r, w = 1000.0, 1.0
+def test_jitter_enters_as_its_999_permille_radius():
+    """Two-axis Gaussian jitter is Rayleigh distributed; 0.1 % of the draws exceed 3.717 sigma."""
+    sigma = 50e-6
     rng = np.random.default_rng(1)
-    x = r * math.tan(error) + rng.normal(0, r * jitter, 2_000_000)
-    y = rng.normal(0, r * jitter, 2_000_000)
-    mc = -10 * math.log10(np.mean(np.exp(-2 * (x * x + y * y) / w ** 2)))
-    assert mobile.pointing_loss_dB(r, w, error, jitter) == pytest.approx(mc, abs=0.02)
+    radius = np.hypot(rng.normal(0, sigma, 4_000_000), rng.normal(0, sigma, 4_000_000))
+    res = run(jitterUrad=50, biasUrad=200, laserPowerMw=P_LASER_MW)
+    for row in res["samples"][::37]:
+        quantile = row["total_error_rad"] - row["tracking_error_rad"] - 2e-4
+        assert quantile == pytest.approx(np.quantile(radius, 0.999), rel=0.01)
+        assert quantile == pytest.approx(sigma * math.sqrt(2 * math.log(1000)), rel=1e-9)
+        assert row["p_rx_dBm"] == pytest.approx(
+            budget(row["range_m"], row["total_error_rad"], P_LASER_MW)["P_rx_dBm"], abs=1e-9)
+
+
+def fixed_beam_half_angle(power_mw):
+    """Largest tracking angle with margin 0 at R0, solved by hand for both divergences.
+    Zero-error margin of divergence f: P_tx - absorption - fade - system - capture - residual."""
+    base = budget(R0, power_mw=power_mw)
+    other = base["P_rx_dBm"] + base["geometric"]["loss_dB"] + 30.0      # affordable geometric loss
+    angles = []
+    for f in (1.0, 1.2):
+        half_width = (0.004 + 2 * 0.001 * f * R0) / 2
+        ratio = 0.1 / (2 * half_width)
+        spare = other + 10 * math.log10(min(ratio ** 2, 1 - math.exp(-2 * ratio ** 2)))
+        angles.append(math.atan(half_width * math.sqrt(spare * math.log(10) / 20) / R0) - 0.5 * 0.001 * f)
+    return min(angles)
 
 
 @pytest.mark.parametrize("n", [21, 100, 1000])
 def test_fixed_beam_contact_window_is_found_at_any_sample_count(n):
-    margin = budget(R0)["P_rx_dBm"] + 30.0
-    half_width = (0.004 + 2 * 0.001 * R0) / 2
-    # loss = (20/ln10) (d/W)^2 = margin, and the target moves d = v dt past the beam
-    expected = 2 * half_width * math.sqrt(margin * math.log(10) / 20) / V
-    res = run(trackingMode="none", jitterUrad=0, nSamples=n)
-    assert expected < 0.03
+    # the fixed beam keeps u(T/2) and the target moves V t / R0 past it
+    expected = 2 * fixed_beam_half_angle(P_LASER_MW) * R0 / V
+    res = run(trackingMode="none", jitterUrad=0, nSamples=n, laserPowerMw=P_LASER_MW)
+    assert 0 < expected < 0.05
     assert res["summary"]["contact_time_s"] == pytest.approx(expected, rel=0.01)
     assert len(res["summary"]["contact_windows"]) == 1
 
@@ -107,22 +129,23 @@ def test_contact_windows_interpolate_zero_crossings():
 
 
 def test_payload_completion_time_on_an_error_free_link():
-    s = run()["summary"]
-    assert s["payload_completion_time_s"] == pytest.approx(100e6 * 8 / (1e9 * 1024 / 1031), rel=1e-6)
-    assert s["delivered_bytes"] == pytest.approx(1e9 * 1024 / 1031 * 28.8 / 8, rel=1e-3)
-    big = run(payloadMB=1e6)["summary"]
+    s = run(laserPowerMw=P_LASER_MW)["summary"]
+    # data starts after the 1 s acquisition time
+    assert s["payload_completion_time_s"] == pytest.approx(1.0 + 100e6 * 8 / RATE, rel=1e-6)
+    assert s["delivered_bytes"] == pytest.approx(RATE * (28.8 - 1.0) / 8, rel=1e-6)
+    big = run(payloadMB=1e6, laserPowerMw=P_LASER_MW)["summary"]
     assert big["payload_completed"] is False and big["payload_completion_time_s"] is None
 
 
 def test_max_tolerable_latency_is_the_margin_boundary():
-    tau_ms = run()["summary"]["max_tolerable_latency_s"] * 1000
-    assert 5 < tau_ms < 20
-    assert run(latencyMs=tau_ms * 0.99)["summary"]["min_link_margin_dB"] > 0
-    assert run(latencyMs=tau_ms * 1.01)["summary"]["min_link_margin_dB"] < 0
+    tau_ms = run(laserPowerMw=P_LASER_MW)["summary"]["max_tolerable_latency_s"] * 1000
+    assert 1 < tau_ms < 20
+    margin = lambda ms: run(latencyMs=ms, laserPowerMw=P_LASER_MW)["summary"]["min_link_margin_dB"]
+    assert margin(tau_ms * 0.99) > 0 > margin(tau_ms * 1.01)
 
 
 def test_longer_latency_never_helps():
-    results = [run(latencyMs=ms)["summary"] for ms in (0, 5, 10, 20, 50)]
+    results = [run(latencyMs=ms, laserPowerMw=P_LASER_MW)["summary"] for ms in (0, 5, 10, 20, 50)]
     for key in ("min_link_margin_dB", "contact_time_s", "delivered_bytes"):
         values = [s[key] for s in results]
         assert values == sorted(values, reverse=True)
@@ -139,7 +162,8 @@ def test_fog_gives_no_contact():
 
 
 def test_fixed_beam_data_volume_is_resolved_inside_the_millisecond_window():
-    """Reference: brute-force integration written independently of backend.mobile."""
-    res = run(trackingMode="none")
-    assert res["summary"]["delivered_bytes"] == pytest.approx(2.492e6, rel=0.01)
-    assert res["summary"]["contact_time_s"] == pytest.approx(0.01797, rel=0.01)
+    """Data only flows while margin > 0 (BER <= 1e-9 there), so volume = rate x contact time."""
+    res = run(trackingMode="none", jitterUrad=0, laserPowerMw=P_LASER_MW, acquisitionS=0)
+    contact = 2 * fixed_beam_half_angle(P_LASER_MW) * R0 / V
+    assert res["summary"]["delivered_bytes"] == pytest.approx(RATE / 8 * contact, rel=0.01)
+    assert res["summary"]["contact_time_s"] == pytest.approx(contact, rel=0.01)

@@ -57,9 +57,10 @@
                 ${select('mb-mode', 'Takip modu', Object.entries(MODES), 'reactive')}
                 ${field('mb-latency', 'Gecikme (ms)', 5, 'min="0" max="1000"')}
                 ${field('mb-rateerr', 'Hız tahmin hatası (%)', 1, 'min="0" max="100"')}
-                ${field('mb-jitter', 'Titreşim (µrad)', 50, 'min="0" max="10000"')}
+                ${field('mb-jitter', 'Titreşim σ (µrad)', 50, 'min="0" max="10000"')}
                 ${field('mb-bias', 'Sabit nişan hatası (µrad)', 0, 'min="0" max="10000"')}
-            </div><div class="v2-muted">Gecikme takipli iki modu, hız tahmin hatası yalnızca öngörülü takibi etkiler; karşılaştırma tablosu üç modu da bu değerlerle hesaplar.</div></div>
+                ${field('mb-acq', 'Yakalama süresi (s)', 1, 'min="0" max="3600"')}
+            </div><div class="v2-muted">Gecikme takipli iki modu, hız tahmin hatası yalnızca öngörülü takibi etkiler; karşılaştırma tablosu üç modu da bu değerlerle hesaplar. En kötü durum: gecikme ×1,2 ile hesaplanır, titreşimin %99,9 değeri hataya eklenir.</div></div>
         </div>
         <div class="v2-card" style="margin-top:12px"><h4>📡 Bağlantı</h4>
             <div class="v2-grid cols-4">
@@ -68,8 +69,8 @@
                 ${field('mb-div', 'Yarım diverjans (mrad)', 1, 'min="0" max="100"')}
                 ${field('mb-rxd', 'Alıcı çapı (cm)', 10, 'min="0" max="1000"')}
                 ${field('mb-sens', 'Hassasiyet (dBm)', -30, 'min="-100" max="30"')}
-                ${select('mb-weather', 'Hava', [['clear', 'Açık'], ['haze', 'Pus'], ['fog', 'Sis'], ['rain', 'Yağmur'], ['snow', 'Kar'], ['storm', 'Fırtına']], 'clear')}
-                ${select('mb-cn2', 'Cn²', [['1e-16', '1e-16 (zayıf)'], ['1e-15', '1e-15'], ['1e-14', '1e-14 (orta)'], ['1e-13', '1e-13 (güçlü)']], '1e-15')}
+                ${select('mb-weather', 'Hava', [['clear', 'Açık (görüş 10 km)'], ['haze', 'Puslu (görüş 2 km)'], ['fog', 'Sisli (görüş 0,2 km)'], ['rain', 'Yağmur (50 mm/sa)'], ['snow', 'Kar (5 mm/sa)'], ['storm', 'Fırtına (görüş 0,05 km)']], 'clear')}
+                ${select('mb-cn2', 'Cn² (hesapta ×10)', [['1e-16', '1e-16 (zayıf)'], ['1e-15', '1e-15'], ['1e-14', '1e-14 (orta)'], ['1e-13', '1e-13 (güçlü)']], '1e-15')}
                 ${select('mb-rate', 'Bit hızı', [['1e6', '1 Mb/s'], ['1e8', '100 Mb/s'], ['1e9', '1 Gb/s'], ['1e10', '10 Gb/s']], '1e9')}
                 ${field('mb-seg', 'Segment (bayt)', 1024, 'min="1" max="65535"')}
                 ${field('mb-payload', 'Mesaj boyutu (MB)', 100, 'min="0"')}
@@ -78,9 +79,10 @@
             <div id="mb-error" class="v2-error" role="alert" style="display:none"></div>
         </div>
         <div id="mb-out" style="margin-top:12px"></div>
-        <div class="v2-tooltip"><b>Modellenmeyenler:</b> gövde çevresindeki aero-optik etkiler, ilk yakalama ve yeniden yakalama süresi, bulutlar,
-            Cn² ve zayıflamanın irtifayla değişimi, görüş hattının engellenmesi, Dünya'nın eğriliği. Titreşim yalnızca ortalama güç kaybı olarak
-            hesaba katılır, ek BER dalgalanması olarak değil.</div>`;
+        <div class="v2-tooltip"><b>Modellenmeyenler:</b> gövde çevresindeki aero-optik etkiler, bulutlar,
+            Cn² ve zayıflamanın irtifayla değişimi, görüş hattının engellenmesi, Dünya'nın eğriliği. İlk yakalama, her temas
+            penceresi başında sabit bir süre olarak modellenir. Titreşim ortalama kayıp değil, %99,9 değeri nişan hatasına eklenerek
+            hesaba katılır; ek BER dalgalanması olarak değil. Takip gecikmesi ×1,2 ile değerlendirilir.</div>`;
     }
 
     function syncInputs() {
@@ -93,7 +95,7 @@
         const body = { route: $('mb-route').value, trackingMode: $('mb-mode').value, weather: $('mb-weather').value,
             cn2: parseFloat($('mb-cn2').value), bitrateBps: parseFloat($('mb-rate').value) };
         const nums = [['speed', 'speedKmh'], ['half', 'trackHalfM'], ['offset', 'offsetM'], ['alt', 'altitudeM'],
-            ['latency', 'latencyMs'], ['rateerr', 'rateErrorPct'], ['jitter', 'jitterUrad'], ['bias', 'biasUrad'],
+            ['latency', 'latencyMs'], ['rateerr', 'rateErrorPct'], ['jitter', 'jitterUrad'], ['bias', 'biasUrad'], ['acq', 'acquisitionS'],
             ['power', 'laserPowerMw'], ['wl', 'wavelengthNm'], ['div', 'beamDivRad', 1e-3], ['rxd', 'receiverDiamM', 1e-2],
             ['sens', 'receiverSensitivityDbm'], ['seg', 'segmentBytes'], ['payload', 'payloadMB']];
         for (const [id, key, factor] of nums) {
@@ -122,7 +124,7 @@
         const stat = (label, value, note) => `<div class="v2-card mb-stat"><div class="result-label">${label}</div><div class="result-value">${esc(value)}</div>${note ? `<div class="v2-muted">${esc(note)}</div>` : ''}</div>`;
         const lat = s.max_tolerable_latency_s;
         return `<div class="v2-grid cols-4" style="margin-top:12px">
-            ${stat('Temas süresi', fmtSec(s.contact_time_s), `geçiş süresinin %${fix(100 * s.contact_fraction, 1)} kadarı (toplam ${fmtSec(s.duration_s)})`)}
+            ${stat('Temas süresi', fmtSec(s.contact_time_s), `geçiş süresinin %${fix(100 * s.contact_fraction, 1)} kadarı (toplam ${fmtSec(s.duration_s)}); yakalama sonrası veri akan süre: ${fmtSec(s.usable_time_s)}`)}
             ${stat('Aktarılan veri', fmtBytes(s.delivered_bytes), 'tüm geçiş boyunca aktarılabilecek miktar')}
             ${stat('Ortalama hız', fmtBps(s.mean_goodput_bps), 'goodput, tüm geçiş')}
             ${stat('En düşük / en yüksek link payı', fmtDb(s.min_link_margin_dB) + ' / ' + fmtDb(s.max_link_margin_dB), 'pay > 0 dB: bağlantı var')}

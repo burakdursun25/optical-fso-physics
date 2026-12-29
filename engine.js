@@ -74,6 +74,23 @@ const ATM_CONSTANTS = {
     Cn2_strong: 1e-13,    // m^(-2/3) - strong (near ground, hot)
 };
 
+// ── En kötü durum sabitleri (backend/worstcase.py ile aynı; bkz. reports/pesimistik_model.md) ──
+const WORST_CASE = {
+    VISIBILITY_KM: { clear: 10, haze: 2, fog: 0.2, storm: 0.05 },
+    NOMINAL_CLEAR_DB_KM: 0.2,     // taban: Kim açık hava yasası orta kızılötesinde bunun altına iner
+    RAIN_MM_H: 50,
+    STORM_RAIN_MM_H: 100,
+    SNOW_MM_H: 5,
+    CN2_FACTOR: 10,
+    FADE_Z: 3.09,                 // %99,9
+    RYTOV_PEAK: 10.31,            // σ_I² bu σ_R² değerinde tepe yapar
+    SYSTEM_LOSS_DB: 6,            // lazer yaşlanması + optik + alıcı hassasiyeti
+    RESIDUAL_POINTING: 0.5,       // × diverjans yarı açısı
+    DIVERGENCE_FACTOR: 1.2,
+    CROSSTALK_DB: 3,
+    LATENCY_FACTOR: 1.2
+};
+
 // ── Atmosphere Grid (6 km scale) ─────────────────────────────
 class AtmosphereGrid {
     /**
@@ -364,7 +381,7 @@ class AtmosphereGrid {
                     // Cn² profile
                     const term3 = Cn2Base * Math.exp(-altitude / 100);
                     const hv = this.Cn2HufnagelValley(altitude, windSpeed + Math.abs(windPert), Cn2Base);
-                    this.Cn2[idx] = cn2Scale * (hv - term3) + term3;
+                    this.Cn2[idx] = (cn2Scale * (hv - term3) + term3) * WORST_CASE.CN2_FACTOR;
                 }
             }
         }
@@ -464,39 +481,33 @@ class AtmosphericLoss {
      * @param {number} wavelengthNm - wavelength in nm
      */
     static absorptionLoss(distance_m, weather = 'clear', wavelengthNm = 1550, visibilityKm = null) {
-        // Atmospheric attenuation coefficient (dB/km)
+        // Atmospheric attenuation coefficient (dB/km), worst case of each weather class
+        const W = WORST_CASE;
+        const kim = (V, q) => (10 / Math.LN10) * (3.91 / V) * Math.pow(550 / wavelengthNm, q);
+        const kimQ = (V) => V > 50 ? 1.6 : V > 6 ? 1.3 : V > 1 ? 0.16 * V + 0.34 : V > 0.5 ? V - 0.5 : 0;
+        const rain = (R) => 1.076 * Math.pow(R, 0.67);
+        const snow = () => (5.42e-5 * wavelengthNm + 5.4958776) * Math.pow(W.SNOW_MM_H, 1.38);
+        // an explicit visibility wins for clear / haze / fog / storm
+        const V = (visibilityKm !== null && visibilityKm > 0) ? visibilityKm : W.VISIBILITY_KM[weather];
         let alpha_dB_km;
-        if (weather === 'clear') {
-            alpha_dB_km = 0.2;
-        } else if (weather === 'rain') {
-            alpha_dB_km = 6.0;
+        if (weather === 'rain') {
+            alpha_dB_km = rain(W.RAIN_MM_H);
         } else if (weather === 'snow') {
-            alpha_dB_km = 20.0;
+            alpha_dB_km = snow();
         } else if (weather === 'haze' || weather === 'fog') {
-            // V = visibility in km
-            const V = (visibilityKm !== null && visibilityKm > 0) ? visibilityKm : (weather === 'fog' ? 0.5 : 4.0);
-            let q;
-            if (V > 50) q = 1.6;
-            else if (V > 6) q = 1.3;
-            else if (V > 1) q = 0.16 * V + 0.34;
-            else if (V > 0.5) q = V - 0.5;
-            else q = 0;
-            alpha_dB_km = (10 / Math.LN10) * (3.91 / V) * Math.pow(550 / wavelengthNm, q);
+            alpha_dB_km = kim(V, kimQ(V));
         } else if (weather === 'storm') {
-            // Combined severe fog (V≈0.1km -> ~169.8 dB/km) + heavy rain + snow (~201.8 dB/km)
-            const V = (visibilityKm !== null && visibilityKm > 0) ? visibilityKm : 0.1;
-            const q = 0;
-            const fogComponent = (10 / Math.LN10) * (3.91 / V) * Math.pow(550 / wavelengthNm, q);
-            const rainComponent = 12.0;
-            const snowComponent = 20.0;
-            alpha_dB_km = fogComponent + rainComponent + snowComponent;
+            // dense fog + heavy rain + dry snow
+            alpha_dB_km = kim(V, 0) + rain(W.STORM_RAIN_MM_H) + snow();
         } else {
-            alpha_dB_km = 0.2;
+            // clear (and unknown values)
+            const Vc = V || W.VISIBILITY_KM.clear;
+            alpha_dB_km = Math.max(W.NOMINAL_CLEAR_DB_KM, kim(Vc, kimQ(Vc)));
         }
 
         const alpha_Np_m = alpha_dB_km * Math.log(10) / 10 / 1000;
         const transmission = Math.exp(-alpha_Np_m * distance_m);
-        const loss_dB = -10 * Math.log10(transmission);
+        const loss_dB = -10 * Math.log10(Math.max(1e-300, transmission));
 
         return {
             alpha_dB_km,
@@ -516,7 +527,8 @@ class AtmosphericLoss {
     static geometricLoss(distance_m, beamDivergenceRad = 1e-3, receiverDiameterM = 0.1, beamDiameterM = 0.004, pointingErrorRad = 0) {
         const beamDiamAtReceiver = beamDiameterM + 2 * beamDivergenceRad * distance_m;
         const ratio = receiverDiameterM / beamDiamAtReceiver;
-        const capturedFraction = Math.min(1, ratio * ratio);
+        // worse of the top-hat ratio and the Gaussian encircled power
+        const capturedFraction = Math.min(ratio * ratio, -Math.expm1(-2 * ratio * ratio));
         const pointingOffsetM = distance_m * Math.tan(Math.max(0, pointingErrorRad));
         const beamRadiusM = beamDiamAtReceiver / 2;
         const pointingCoupling = Math.exp(-2 * Math.pow(pointingOffsetM / Math.max(1e-12, beamRadiusM), 2));
@@ -574,17 +586,24 @@ class AtmosphericLoss {
             receiverDiamM = 0.1,
             beamDiamM = 0.004,
             pointingErrorRad = 0,
-            Cn2 = 1e-15,
+            Cn2 = 1e-15 * WORST_CASE.CN2_FACTOR,
             receiverSensitivity_dBm = -40
         } = params;
 
         const P_tx_dBm = 10 * Math.log10(laserPower_W * 1000);
         const absorption = this.absorptionLoss(distance_m, weather, wavelengthNm);
-        const geometric = this.geometricLoss(distance_m, beamDivRad, receiverDiamM, beamDiamM, pointingErrorRad);
+        // residual pointing error (a fraction of each divergence) is collinear with the user's;
+        // the divergence tolerance may help, so evaluate both and keep the worse
+        const geoAt = (div) => this.geometricLoss(distance_m, div, receiverDiamM, beamDiamM,
+            pointingErrorRad + WORST_CASE.RESIDUAL_POINTING * div);
+        const geoNom = geoAt(beamDivRad);
+        const geoWide = geoAt(beamDivRad * WORST_CASE.DIVERGENCE_FACTOR);
+        const geometric = geoWide.loss_dB > geoNom.loss_dB ? geoWide : geoNom;
         const scintillation = this.scintillationIndex(distance_m, Cn2, wavelengthNm * 1e-9);
 
         // Scintillation-induced power penalty (smooth saturating log-normal fade margin in dB)
-        const s2 = Math.max(0, scintillation.sigma2_R);
+        // no optimism in saturation: stop at the peak of σ_I² (reported σ_R² is not clamped)
+        const s2 = Math.min(WORST_CASE.RYTOV_PEAK, Math.max(0, scintillation.sigma2_R));
         let sigma_I2 = 0;
         if (s2 > 0) {
             const t_sc = Math.pow(Math.sqrt(s2), 12 / 5);
@@ -594,9 +613,10 @@ class AtmosphericLoss {
             ) - 1;
         }
         const var_lnI = Math.log1p(Math.max(0, sigma_I2));
-        const scintPenalty = (10 / Math.LN10) * (0.5 * var_lnI + 1.645 * Math.sqrt(var_lnI));
+        const scintPenalty = (10 / Math.LN10) * (0.5 * var_lnI + WORST_CASE.FADE_Z * Math.sqrt(var_lnI));
 
-        const totalLoss_dB = absorption.loss_dB + geometric.loss_dB + scintPenalty;
+        const systemLoss_dB = WORST_CASE.SYSTEM_LOSS_DB;
+        const totalLoss_dB = absorption.loss_dB + geometric.loss_dB + scintPenalty + systemLoss_dB;
         const P_rx_dBm = P_tx_dBm - totalLoss_dB;
         const linkMargin_dB = P_rx_dBm - receiverSensitivity_dBm;
 
@@ -607,6 +627,7 @@ class AtmosphericLoss {
             geometric,
             scintillation,
             scintPenalty_dB: scintPenalty,
+            systemLoss_dB,
             totalLoss_dB,
             linkMargin_dB,
             linkViable: linkMargin_dB > 0,
@@ -812,7 +833,7 @@ class DataTransmissionSimulator {
             const { transmittance = 1, ...linkParams } = this.linkBudgetParams;
             this.cachedLinkBudget = AtmosphericLoss.linkBudget({
                 distance_m: distance,
-                Cn2: this.cachedTrace.avgCn2 || 1e-15,
+                Cn2: this.cachedTrace.avgCn2 || 1e-15 * WORST_CASE.CN2_FACTOR,
                 ...linkParams
             });
             this.cachedLinkBudget.P_rx_dBm += 10 * Math.log10(Math.max(1e-300, transmittance));
@@ -1245,7 +1266,7 @@ class ComprehensiveTransmissionTest {
                     beamDivRad: lensedBeam.divergenceRad,
                     receiverDiamM: lensedBeam.receiverDiamM,
                     beamDiamM: lensedBeam.beamDiamM,
-                    Cn2: trace.avgCn2 || 1e-15
+                    Cn2: trace.avgCn2 || 1e-15 * WORST_CASE.CN2_FACTOR
                 });
                 const effectivePrx = linkBudget.P_rx_dBm + 10 * Math.log10(lensedBeam.transmittance);
                 const effectiveLinkViable = effectivePrx > -40;
@@ -1285,6 +1306,6 @@ window.FSOEngine = {
     Vec3, AtmosphereGrid,
     vectorialSnellLaw, verifySnellLaw,
     RayTracer, DataTransmissionSimulator,
-    AtmosphericLoss, ATM_CONSTANTS,
+    AtmosphericLoss, ATM_CONSTANTS, WORST_CASE,
     LensSystem, EnvironmentPresets, ComprehensiveTransmissionTest
 };

@@ -27,7 +27,7 @@ def cl(res, key):
 
 
 def test_uniform_atmosphere_gives_straight_centerline_and_vacuum_beam_radius():
-    res = propagate_beam_3d(uniform_grid(), SRC, TGT, w0=2e-3, wavelength=LAM, n_samples=60)
+    res = propagate_beam_3d(uniform_grid(), SRC, TGT, w0=2e-3, wavelength=LAM, n_samples=60, m2=1.0)
     assert np.allclose(cl(res, "y"), 300.0, atol=1e-9) and np.allclose(cl(res, "z"), 300.0, atol=1e-9)
     assert cl(res, "deflection").max() < 1e-9
     for c in res["centerline"][::10]:

@@ -80,6 +80,8 @@ body::before {
     z-index: 10;
     padding: 20px 32px;
     display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
     align-items: center;
     justify-content: space-between;
     border-bottom: 1px solid var(--border-color);
@@ -228,7 +230,6 @@ body::before {
     color: var(--text-secondary);
     margin-bottom: 6px;
     font-weight: 500;
-    text-transform: uppercase;
     letter-spacing: 0.04em;
 }
 
@@ -779,7 +780,6 @@ canvas {
     background: rgba(59, 130, 246, 0.08);
     color: var(--text-secondary);
     font-weight: 600;
-    text-transform: uppercase;
     letter-spacing: 0.04em;
     font-size: 0.65rem;
 }

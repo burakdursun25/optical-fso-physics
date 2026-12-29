@@ -43,6 +43,7 @@ from typing import Dict, List, Optional, Sequence, Union
 import numpy as np
 
 from backend import bitcheck
+from backend import worstcase as wc
 from backend.engine import crc32
 from backend.propagation3d import scintillation_index_from_rytov
 
@@ -129,6 +130,9 @@ class ArqChannel:
     def faded_power_dBm(self, z: float) -> float:
         if self.sigma_I2 <= 0.0:
             return self.p_rx_dBm
+        # worst case: every transmission is at least in the 99.9 % fade (never counted twice:
+        # p_rx_dBm is the mean power)
+        z = min(z, -wc.FADE_Z)
         var = math.log1p(self.sigma_I2)
         chi = -0.5 * var + math.sqrt(var) * z
         return self.p_rx_dBm + 10.0 * chi / math.log(10.0)
@@ -177,14 +181,15 @@ class FadingProcess:
 
 def channel_from_link(preset: str = "none", distance_m: float = 1000.0, tx_power_dBm: float = 10.0,
                       wavelength: float = 1550e-9, rx_radius: float = 0.025,
-                      atmos_dB_per_km: float = 0.2, fixed_loss_dB: float = 3.0,
+                      atmos_dB_per_km: float = wc.CLEAR_ALPHA_DB_KM,
+                      fixed_loss_dB: float = 3.0,
                       noise_rms_dBm: float = -30.0, cn2: float = 1e-15,
                       fading_rho: float = 0.0, extra_loss_dB: float = 0.0) -> ArqChannel:
-    """Channel from the bitcheck link model + Rytov scintillation for `cn2`."""
+    """Channel from the bitcheck link model + Rytov scintillation for `cn2` x CN2_FACTOR."""
     lp = bitcheck.link_power_dBm(preset, distance_m, tx_power_dBm, wavelength, rx_radius,
                                  atmos_dB_per_km, fixed_loss_dB)
     k = 2.0 * math.pi / wavelength
-    s2 = 1.23 * cn2 * k ** (7.0 / 6.0) * distance_m ** (11.0 / 6.0)
+    s2 = 1.23 * cn2 * wc.CN2_FACTOR * k ** (7.0 / 6.0) * distance_m ** (11.0 / 6.0)
     return ArqChannel(p_rx_dBm=lp["p_rx_dBm"] - extra_loss_dB, noise_rms_dBm=noise_rms_dBm,
                       sigma_I2=scintillation_index_from_rytov(s2), fading_rho=fading_rho)
 

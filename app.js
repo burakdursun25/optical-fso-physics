@@ -9,7 +9,7 @@
 document.addEventListener('DOMContentLoaded', () => {
     const { Vec3, AtmosphereGrid, vectorialSnellLaw, verifySnellLaw,
             RayTracer, DataTransmissionSimulator,
-            AtmosphericLoss, ATM_CONSTANTS,
+            AtmosphericLoss, ATM_CONSTANTS, WORST_CASE,
             LensSystem, EnvironmentPresets, ComprehensiveTransmissionTest } = window.FSOEngine;
 
     // ── DOM Elements ──────────────────────────────────────────
@@ -484,7 +484,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const { transmittance, ...linkParams } = getLinkBudgetParams(p);
         const lb = AtmosphericLoss.linkBudget({
             distance_m,
-            Cn2: avgCn2 || 1e-15,
+            Cn2: avgCn2 || 1e-15 * WORST_CASE.CN2_FACTOR,
             ...linkParams
         });
         lb.P_rx_dBm += 10 * Math.log10(Math.max(1e-300, transmittance));
@@ -506,7 +506,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Atmospheric Loss
         resultAtmLoss.textContent = `${lb.totalLoss_dB.toFixed(1)} dB`;
         resultAtmLoss.className = `result-value ${lb.totalLoss_dB < 30 ? 'amber' : 'rose'}`;
-        atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB`;
+        atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB + Sint: ${lb.scintPenalty_dB.toFixed(1)}dB + Sistem: ${lb.systemLoss_dB.toFixed(1)}dB`;
 
         // Scintillation
         resultScint.textContent = lb.scintillation.sigma2_R.toExponential(2);
@@ -522,7 +522,8 @@ document.addEventListener('DOMContentLoaded', () => {
             ['Atmosferik Kayıp', lb.absorption.loss_dB.toFixed(2), 'dB', `${p.weather} – α=${lb.absorption.alpha_dB_km.toFixed(2)} dB/km`],
             ['Geometrik Kayıp', lb.geometric.loss_dB.toFixed(2), 'dB', `Beam Ø at recv: ${lb.geometric.beamDiamAtReceiver.toFixed(2)}m`],
             ['Scintilasyon Penalty', lb.scintPenalty_dB.toFixed(2), 'dB', `σ²ᵣ=${lb.scintillation.sigma2_R.toExponential(2)} (${lb.scintillation.regime})`],
-            ['Toplam Kayıp', lb.totalLoss_dB.toFixed(2), 'dB', 'Abs + Geo + Scint'],
+            ['Sistem payı (en kötü durum)', lb.systemLoss_dB.toFixed(2), 'dB', 'Lazer yaşlanması, optik, alıcı hassasiyeti'],
+            ['Toplam Kayıp', lb.totalLoss_dB.toFixed(2), 'dB', 'Abs + Geo + Scint + Sistem'],
             ['Alıcı Güç (Pᵣₓ)', lb.P_rx_dBm.toFixed(2), 'dBm', `${lb.P_rx_W.toExponential(2)} W`],
             ['Alıcı Hassasiyeti', '-40.00', 'dBm', 'APD/PIN diode'],
             ['Link Marjı', lb.linkMargin_dB.toFixed(2), 'dB', lb.linkViable ? '✓ Yeterli' : '✗ Yetersiz'],
@@ -609,7 +610,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 resultAtmLoss.textContent = `${lb.totalLoss_dB.toFixed(1)} dB`;
                 resultAtmLoss.className = `result-value ${lb.totalLoss_dB < 30 ? 'amber' : 'rose'}`;
-                atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB`;
+                atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB + Sint: ${lb.scintPenalty_dB.toFixed(1)}dB + Sistem: ${lb.systemLoss_dB.toFixed(1)}dB`;
 
                 resultScint.textContent = lb.scintillation.sigma2_R.toExponential(2);
                 resultScint.className = `result-value ${lb.scintillation.regime === 'weak' ? 'emerald' : lb.scintillation.regime === 'moderate' ? 'amber' : 'rose'}`;
@@ -624,7 +625,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     ['Atmosferik Kayıp', lb.absorption.loss_dB.toFixed(2), 'dB', `${p.weather} – α=${lb.absorption.alpha_dB_km.toFixed(2)} dB/km`],
                     ['Geometrik Kayıp', lb.geometric.loss_dB.toFixed(2), 'dB', `Beam Ø at recv: ${lb.geometric.beamDiamAtReceiver.toFixed(2)}m`],
                     ['Scintilasyon Penalty', lb.scintPenalty_dB.toFixed(2), 'dB', `σ²ᵣ=${lb.scintillation.sigma2_R.toExponential(2)} (${lb.scintillation.regime})`],
-                    ['Toplam Kayıp', lb.totalLoss_dB.toFixed(2), 'dB', 'Abs + Geo + Scint'],
+                    ['Sistem payı (en kötü durum)', lb.systemLoss_dB.toFixed(2), 'dB', 'Lazer yaşlanması, optik, alıcı hassasiyeti'],
+                    ['Toplam Kayıp', lb.totalLoss_dB.toFixed(2), 'dB', 'Abs + Geo + Scint + Sistem'],
                     ['Alıcı Güç (Pᵣₓ)', lb.P_rx_dBm.toFixed(2), 'dBm', `${lb.P_rx_W.toExponential(2)} W`],
                     ['Alıcı Hassasiyeti', '-40.00', 'dBm', 'APD/PIN diode'],
                     ['Link Marjı', lb.linkMargin_dB.toFixed(2), 'dB', lb.linkViable ? '✓ Yeterli' : '✗ Yetersiz'],
@@ -811,8 +813,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // Test 8: Beer-Lambert absorption (6 km clear)
         {
             const loss = AtmosphericLoss.absorptionLoss(6000, 'clear', 1550);
-            const expectedLoss_dB = 0.2 * 6; // 0.2 dB/km × 6 km = 1.2 dB
-            const pass = Math.abs(loss.loss_dB - expectedLoss_dB) < 0.5; // reasonable tolerance
+            const expectedLoss_dB = 0.4416 * 6; // en kötü açık hava (Kim, V = 10 km, 1550 nm)
+            const pass = Math.abs(loss.loss_dB - expectedLoss_dB) < 0.01;
             log(pass ? 'success' : 'error', `T8 – Beer-Lambert 6km clear: ${pass ? 'GEÇTİ ✓' : 'BAŞARISIZ ✗'} → ${loss.loss_dB.toFixed(2)} dB (beklenen ~${expectedLoss_dB.toFixed(1)} dB)`);
             if (!pass) allPassed = false;
         }
@@ -1030,7 +1032,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                     resultAtmLoss.textContent = `${lb.totalLoss_dB.toFixed(1)} dB`;
                     resultAtmLoss.className = `result-value ${lb.totalLoss_dB < 30 ? 'amber' : 'rose'}`;
-                    atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB`;
+                    atmLossDetail.textContent = `Abs: ${lb.absorption.loss_dB.toFixed(1)}dB + Geo: ${lb.geometric.loss_dB.toFixed(1)}dB + Sint: ${lb.scintPenalty_dB.toFixed(1)}dB + Sistem: ${lb.systemLoss_dB.toFixed(1)}dB`;
 
                     resultScint.textContent = lb.scintillation.sigma2_R.toExponential(2);
                     resultScint.className = `result-value ${lb.scintillation.regime === 'weak' ? 'emerald' : lb.scintillation.regime === 'moderate' ? 'amber' : 'rose'}`;

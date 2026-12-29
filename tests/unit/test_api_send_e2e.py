@@ -9,8 +9,9 @@ from backend.app import app
 client = TestClient(app)
 
 
-def _send(grid_x=60, cell=100.0, **kw):
-    body = {"simParams": {"gridX": grid_x, "cellSize": cell}, "pattern": "prbs7", "numBits": 128}
+def _send(grid_x=60, cell=100.0, laser_mw=10.0, **kw):
+    body = {"simParams": {"gridX": grid_x, "cellSize": cell, "laserPower_mW": laser_mw},
+            "pattern": "prbs7", "numBits": 128}
     body.update(kw)
     r = client.post("/api/send-data", json=body)
     assert r.status_code == 200, r.text
@@ -70,7 +71,7 @@ def test_small_runs_not_truncated():
 
 # ---------------------------------------------------------------- send-data e2e
 def test_good_link_delivers_without_retransmissions():
-    b = _send()
+    b = _send(laser_mw=1000)   # worst case: 6 km needs 1 W for margin > 0
     assert b["final_check"]["ok"] is True
     assert b["totalRetransmissions"] == 0 and b["n_rounds"] == 1
     assert b["reassembled_bits"] == b["sent_bits"] == b["data"]
@@ -86,8 +87,9 @@ def test_distance_used_equals_grid_distance():
 
 
 def test_marginal_link_retransmits_and_recovers():
-    b = _send(grid_x=60, cell=250.0, maxRetries=200, seed=4)
-    assert 0.0 < b["link"]["mean_ber"] < 0.3
+    b = _send(grid_x=60, cell=250.0, laser_mw=2500, maxRetries=200, seed=4)
+    # mean power is comfortably above sensitivity; errors come from the 99.9 % design fade
+    assert b["link"]["mean_ber"] < 1e-9 < b["link"]["effective_ber"] < 0.3
     assert b["totalRetransmissions"] > 0 and b["n_rounds"] > 1
     assert b["first_pass_bit_errors"] > 0 and b["bitErrorRate"] > 0      # first pass shows the damage
     assert b["final_check"]["ok"] is True
@@ -120,10 +122,10 @@ def test_zero_retries_on_bad_link_reports_residual_errors():
 
 
 def test_non_byte_aligned_bits_and_segment_autobump():
-    b = _send(numBits=10000, segmentBytes=1)
+    b = _send(laser_mw=1000, numBits=10000, segmentBytes=1)
     assert b["n_segments"] <= 256 and b["segment_bytes_used"] >= 5
     assert b["reassembled_bits"] == b["sent_bits"] and len(b["reassembled_bits"]) == 10000
-    c = _send(numBits=13, pattern="alternating")
+    c = _send(laser_mw=1000, numBits=13, pattern="alternating")
     assert c["pad_bits"] == 3 and len(c["reassembled_bits"]) == 13 and c["final_check"]["ok"]
 
 
@@ -141,7 +143,7 @@ def test_deterministic_for_seed():
 
 def test_send_data_final_check_uses_32bit_crc():
     import re
-    b = _send()
+    b = _send(laser_mw=1000)
     fc = b["final_check"]
     assert fc["crc_algorithm"].startswith("CRC-32")
     assert re.fullmatch(r"[0-9A-F]{8}", fc["message_crc_sent"])

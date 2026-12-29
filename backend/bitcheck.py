@@ -17,7 +17,9 @@ import math
 import random
 from typing import Dict, List, Optional, Sequence, Union
 
+from backend import worstcase as wc
 from backend.engine import crc32
+from backend.propagation3d import scintillation_index_from_rytov
 
 Bit = Optional[int]
 
@@ -233,24 +235,36 @@ def apply_channel(bits: Sequence[int], ber: float, seed: int = 0) -> List[int]:
 
 def link_power_dBm(preset: str, distance_m: float, tx_power_dBm: float = 10.0,
                    wavelength: float = 1550e-9, rx_radius: float = 0.025,
-                   atmos_dB_per_km: float = 0.2, fixed_loss_dB: float = 3.0) -> Dict[str, float]:
-    """Received power [dBm] = Tx power - geometric/optics loss (optics.lens_link_budget)
-    - atmospheric loss (dB/km * km) - fixed implementation loss."""
+                   atmos_dB_per_km: float = wc.CLEAR_ALPHA_DB_KM,
+                   fixed_loss_dB: float = 3.0) -> Dict[str, float]:
+    """Mean received power [dBm] = Tx power - geometric/optics loss (optics.lens_link_budget,
+    M^2 = 1.2) - atmospheric loss (dB/km * km) - fixed implementation loss
+    - worst-case system + residual pointing loss.  No scintillation fade here."""
     from backend.optics import lens_link_budget
     if distance_m < 0:
         raise ValueError("distance_m must be >= 0")
-    lb = lens_link_budget(preset, distance_m, wavelength=wavelength, rx_radius=rx_radius)
+    lb = lens_link_budget(preset, distance_m, wavelength=wavelength, rx_radius=rx_radius, m2=wc.M2)
     atmos = atmos_dB_per_km * distance_m / 1000.0
-    p_rx = tx_power_dBm - lb["loss_with_dB"] - atmos - fixed_loss_dB
+    system = wc.SYSTEM_LOSS_DB + wc.POINTING_LOSS_DB
+    p_rx = tx_power_dBm - lb["loss_with_dB"] - atmos - fixed_loss_dB - system
     return {"p_rx_dBm": p_rx, "optics_loss_dB": lb["loss_with_dB"],
             "atmospheric_loss_dB": atmos, "fixed_loss_dB": fixed_loss_dB,
-            "lens_gain_dB": lb["gain_dB"]}
+            "system_loss_dB": system, "lens_gain_dB": lb["gain_dB"]}
 
 
-def link_ber(preset: str, distance_m: float, noise_rms_dBm: float = -30.0, **kw) -> float:
-    """BER of the link at distance_m (see link_power_dBm for kwargs)."""
-    return ber_from_received_power(link_power_dBm(preset, distance_m, **kw)["p_rx_dBm"],
-                                   noise_rms_dBm)
+def scint_fade_dB(distance_m: float, wavelength: float = 1550e-9, cn2: float = 1e-15) -> float:
+    """99.9 % scintillation fade [dB] for plane-wave Rytov variance with cn2 x CN2_FACTOR."""
+    k = 2.0 * math.pi / wavelength
+    s2 = 1.23 * cn2 * wc.CN2_FACTOR * k ** (7.0 / 6.0) * distance_m ** (11.0 / 6.0)
+    return wc.fade_margin_dB(scintillation_index_from_rytov(s2))
+
+
+def link_ber(preset: str, distance_m: float, noise_rms_dBm: float = -30.0, cn2: float = 1e-15,
+             **kw) -> float:
+    """BER of the faded link at distance_m (see link_power_dBm for kwargs)."""
+    p_rx = link_power_dBm(preset, distance_m, **kw)["p_rx_dBm"]
+    return ber_from_received_power(
+        p_rx - scint_fade_dB(distance_m, kw.get("wavelength", 1550e-9), cn2), noise_rms_dBm)
 
 
 # --------------------------------------------------------------------------
@@ -259,16 +273,19 @@ def link_ber(preset: str, distance_m: float, noise_rms_dBm: float = -30.0, **kw)
 def run_link_check(payload: Union[bytes, str], distance_m: float, preset: str = "none",
                    seed: int = 0, tx_power_dBm: float = 10.0, noise_rms_dBm: float = -30.0,
                    wavelength: float = 1550e-9, rx_radius: float = 0.025,
-                   atmos_dB_per_km: float = 0.2, fixed_loss_dB: float = 3.0,
-                   sensitivity_dBm: Optional[float] = None) -> Dict[str, object]:
+                   atmos_dB_per_km: float = wc.CLEAR_ALPHA_DB_KM, fixed_loss_dB: float = 3.0,
+                   sensitivity_dBm: Optional[float] = None, cn2: float = 1e-15) -> Dict[str, object]:
     """Frame `payload`, send it through the modelled channel, verify.
 
-    If sensitivity_dBm is given and P_rx falls below it the channel is dropped:
+    The reported link p_rx_dBm is the 99.9 % faded power (cn2 x CN2_FACTOR); it drives
+    BER, SNR and the sensitivity drop.  If sensitivity_dBm is given and P_rx falls below it the channel is dropped:
     every bit is an erasure (counted as an error, never as a silent zero).
     """
     raw = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
     link = link_power_dBm(preset, distance_m, tx_power_dBm, wavelength, rx_radius,
                           atmos_dB_per_km, fixed_loss_dB)
+    link["fade_margin_dB"] = scint_fade_dB(distance_m, wavelength, cn2)
+    link["p_rx_dBm"] -= link["fade_margin_dB"]
     ber = ber_from_received_power(link["p_rx_dBm"], noise_rms_dBm)
     sent = build_frame(raw)
     dropped = sensitivity_dBm is not None and link["p_rx_dBm"] < sensitivity_dBm

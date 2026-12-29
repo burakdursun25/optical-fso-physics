@@ -35,7 +35,7 @@ PRESET_COLORS = OrderedDict([
 ])
 C_OK, C_ERR, C_SENT, C_RX = "#009E73", "#D62728", "#0072B2", "#7f7f7f"
 
-MARGINAL_DISTANCE_M = 5000.0          # bare beam, BER of a few 1e-2
+MARGINAL_DISTANCE_M = 900.0           # bare beam, worst case: BER of a few 1e-2
 MARGINAL_PAYLOAD = "Hello FSO!"
 
 
@@ -73,7 +73,7 @@ def plot_ber_vs_distance():
     ax.set_xscale("log")
     ax.set_xlabel("Distance [km]")
     ax.set_ylabel("OOK bit error rate (theory)")
-    ax.set_title("BER vs distance per lens preset\n(10 dBm Tx, -30 dBm rms noise, 1550 nm, 25 mm Rx radius)", fontsize=10)
+    ax.set_title("BER vs distance per lens preset\n(10 dBm Tx, -30 dBm rms noise, 1550 nm, 25 mm Rx radius, worst-case model)", fontsize=10)
     ax.legend(fontsize=8, loc="center left", bbox_to_anchor=(1.01, 0.5))
     return _save(fig, "ber_vs_distance.png")
 

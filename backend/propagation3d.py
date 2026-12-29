@@ -40,6 +40,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 
 from backend import numerics, optics
+from backend import worstcase as wc
 from backend.engine import AtmosphericLoss
 
 MAX_SAMPLES = 2000
@@ -78,8 +79,9 @@ def _r(x, sig: int = 6):
 
 def scintillation_index_from_rytov(sigma2_R: float) -> float:
     """Plane-wave scintillation index sigma_I^2 for Rytov variance sigma2_R
-    (Andrews & Phillips, valid from weak to saturated turbulence)."""
-    s2 = max(float(sigma2_R), 0.0)
+    (Andrews & Phillips, valid from weak to saturated turbulence).  sigma2_R is clamped
+    at the formula's peak (RYTOV_PEAK) so that stronger turbulence never helps."""
+    s2 = min(max(float(sigma2_R), 0.0), wc.RYTOV_PEAK)
     if s2 == 0.0:
         return 0.0
     s = math.sqrt(s2)
@@ -231,7 +233,7 @@ def propagate_beam_3d(grid, source: Sequence[float], target: Sequence[float],
                       w0: Optional[float] = None, wavelength: float = 1550e-9,
                       lens_preset: Optional[str] = None, n_samples: int = 200,
                       n_rays: int = 16, seed: int = 0, weather: str = "clear",
-                      rx_radius: float = 0.05, m2: float = 1.0,
+                      rx_radius: float = 0.05, m2: float = wc.M2,
                       anomalies: Optional[List[Dict]] = None,
                       max_voxels: int = 2000, min_voxel_score: float = 0.02) -> Dict:
     """Propagate a Gaussian beam from source to target through `grid`.
@@ -320,24 +322,19 @@ def propagate_beam_3d(grid, source: Sequence[float], target: Sequence[float],
     lam_fresnel = 2.0 * s_arr / (k * w_geo ** 2)
     w_lt = w_geo * np.sqrt(1.0 + 1.33 * sigma2 * np.power(lam_fresnel, 5.0 / 6.0))
     wander = np.sqrt(2.42 * cn2_cum_avg * s_arr ** 3 * w_geo[0] ** (-1.0 / 3.0))
-    s2_pos = np.maximum(sigma2, 0.0)
-    t_sc = np.power(np.sqrt(s2_pos), 12.0 / 5.0)
-    scint = np.where(
-        s2_pos > 0.0,
-        np.exp(
-            0.49 * s2_pos / np.power(1.0 + 1.11 * t_sc, 7.0 / 6.0)
-            + 0.51 * s2_pos / np.power(1.0 + 0.69 * t_sc, 5.0 / 6.0)
-        ) - 1.0,
-        0.0,
-    )
+    scint = np.array([scintillation_index_from_rytov(v) for v in sigma2])
 
     f_att, f_cn2, f_grad = score_components(alpha_loc, cn2_loc, gn_loc)
     local_score = W_ATT * f_att + W_CN2 * f_cn2 + W_GRAD * f_grad
 
-    offset = np.sqrt(defl ** 2 + wander ** 2)
-    ap = np.array([pointing_coupling(float(w_lt[i]), rx_radius, float(offset[i]))
-                   for i in range(len(s_arr))])
-    power_frac = np.power(10.0, -cum_atten / 10.0) * lens_T * ap
+    # worst case: 99.9 % wander along the refraction offset.  A wider beam can catch an offset
+    # receiver better, so the narrowest beam in the tolerance band is evaluated as well.
+    offset = defl + wc.WANDER_QUANTILE * wander
+    ap = np.array([min(pointing_coupling(float(w), rx_radius, float(off))
+                       for w in (w_lt[i], w_geo[i] / wc.DIVERGENCE_FACTOR))
+                   for i, off in enumerate(offset)])
+    system_loss_dB = wc.SYSTEM_LOSS_DB + wc.POINTING_LOSS_DB     # hardware + residual pointing
+    power_frac = np.power(10.0, -(cum_atten + system_loss_dB) / 10.0) * lens_T * ap
 
     # ---- rings ----------------------------------------------------------
     helper = np.array([0.0, 0.0, 1.0]) if abs(dirv[2]) < 0.95 else np.array([1.0, 0.0, 0.0])
@@ -418,6 +415,7 @@ def propagate_beam_3d(grid, source: Sequence[float], target: Sequence[float],
         "power_at_rx_dB": _r(-10.0 * math.log10(max(float(power_frac[-1]), 1e-300))),
         "sigma2_R": _r(sigma2[-1]), "scint_index": _r(scint[-1]),
         "lens_transmission": _r(lens_T), "weather_alpha_dB_km": _r(F.alpha_weather),
+        "system_loss_dB": _r(system_loss_dB),
         "worst_segment": worst,
     }
     return {

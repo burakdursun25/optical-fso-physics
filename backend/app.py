@@ -14,6 +14,7 @@ from backend.engine import (Vec3, AtmosphereGrid, RayTracer, DataTransmissionSim
                              LensSystem, EnvironmentPresets, ComprehensiveTransmissionTest)
 from backend.comsol import COMSOLBridge
 from backend import bitcheck, mobile, numerics, optics, materials
+from backend import worstcase
 from backend.lens_stack import _surface_hit, _refract
 
 app = FastAPI(title="FSO Physics Engine Backend")
@@ -257,7 +258,7 @@ def run_simulation_backend(p: SimParams):
         "beamDivRad": lensed_beam["divergenceRad"],
         "receiverDiamM": lensed_beam["receiverDiamM"],
         "beamDiamM": lensed_beam["beamDiamM"],
-        "Cn2": trace["avgCn2"] if trace["avgCn2"] > 0 else 1e-15,
+        "Cn2": trace["avgCn2"] if trace["avgCn2"] > 0 else 1e-15 * worstcase.CN2_FACTOR,
         "pointingErrorRad": p.pointingErrorRad,
         "receiverSensitivity_dBm": p.receiverSensitivity_dBm
     })
@@ -347,7 +348,9 @@ def _send_data_end_to_end(params, p, trace, link_budget, sourcePos, targetPos, r
     # noise floor such that BER = 1e-9 exactly at the receiver sensitivity (P/noise = 12 -> SNR 144)
     noise_dBm = p.receiverSensitivity_dBm - 10.0 * math.log10(12.0)
     sigma_I2 = propagation3d.scintillation_index_from_rytov(float(link_budget["scintillation"]["sigma2_R"]))
-    channel = arq_mod.ArqChannel(p_rx_dBm=float(link_budget["P_rx_dBm"]), noise_rms_dBm=noise_dBm,
+    # mean power: ArqChannel applies the 99.9 % fade itself, so undo the budget's fade penalty
+    channel = arq_mod.ArqChannel(p_rx_dBm=float(link_budget["P_rx_dBm"] + link_budget["scintPenalty_dB"]),
+                                 noise_rms_dBm=noise_dBm,
                                  sigma_I2=sigma_I2, fading_rho=0.0,
                                  ber_override=0.5 if blocked else None)
     e2e = arq_mod.run_end_to_end(data, params.segmentBytes, params.maxRetries, channel, 0.0, params.seed)
@@ -543,7 +546,7 @@ def run_tests():
     # Test 8: Beer-Lambert absorption (6 km clear)
     try:
         loss = AtmosphericLoss.absorptionLoss(6000.0, "clear", 1550.0)
-        expectedLoss_dB = 0.2 * 6.0
+        expectedLoss_dB = worstcase.CLEAR_ALPHA_DB_KM * 6.0   # worst-case clear air
         pass_t8 = abs(loss["loss_dB"] - expectedLoss_dB) < 0.5
         test_results.append({"name": "T8 – Beer-Lambert 6km clear", "pass": pass_t8, "error": f"{loss['loss_dB']:.2f} dB (beklenen ~{expectedLoss_dB:.1f} dB)"})
     except Exception:
@@ -971,7 +974,7 @@ class Propagation3DParams(BaseModel):
     nRays: int = Field(16, ge=3, le=24)
     seed: int = Field(0, ge=0, le=2**31 - 1)
     rxRadiusM: float = Field(0.05, gt=0.0, le=10.0)
-    m2: float = Field(1.0, ge=1.0, le=10.0)
+    m2: float = Field(worstcase.M2, ge=1.0, le=10.0)
     maxVoxels: int = Field(2000, ge=1, le=4000)
     anomalies: List[AnomalyParams] = Field(default_factory=list, max_length=8)
     distanceM: Optional[float] = Field(None, ge=100.0, le=20000.0)
@@ -1054,7 +1057,7 @@ class ArqParams(BaseModel):
     txPowerDbm: float = Field(10.0, ge=-60.0, le=60.0)
     wavelengthNm: float = Field(1550.0, ge=200.0, le=20000.0)
     rxRadiusM: float = Field(0.025, gt=0.0, le=10.0)
-    atmosDbPerKm: float = Field(0.2, ge=0.0, le=1000.0)
+    atmosDbPerKm: float = Field(worstcase.CLEAR_ALPHA_DB_KM, ge=0.0, le=1000.0)
     fixedLossDb: float = Field(3.0, ge=0.0, le=100.0)
     extraLossDb: float = Field(0.0, ge=-50.0, le=200.0)
     noiseRmsDbm: float = Field(-30.0, ge=-120.0, le=0.0)
@@ -1384,6 +1387,7 @@ class MobileLinkParams(BaseModel):
     rateErrorPct: float = Field(1.0, ge=0.0, le=100.0)
     biasUrad: float = Field(0.0, ge=0.0, le=10000.0)
     jitterUrad: float = Field(50.0, ge=0.0, le=10000.0)
+    acquisitionS: float = Field(1.0, ge=0.0, le=3600.0)
     laserPowerMw: float = Field(10.0, gt=0.0, le=100000.0)
     wavelengthNm: float = Field(1550.0, ge=200.0, le=10000.0)
     beamDivRad: float = Field(0.001, gt=0.0, le=0.1)
